@@ -1,0 +1,123 @@
+name: WatchFor Monitoring
+description: Mute alerts while you deploy, verify the release with live checks, and give every preview environment its own monitor.
+author: WatchFor
+branding:
+  icon: activity
+  color: blue
+
+inputs:
+  api-key:
+    description: WatchFor API key with read+write scope (Settings → API keys). Pass it from a secret.
+    required: true
+  command:
+    description: >-
+      What to do: maintenance (open a window now, closed when the job ends),
+      maintenance-start, maintenance-end, check, monitor or monitor-delete.
+    required: true
+  base-url:
+    description: WatchFor address. Change it only for a non-production WatchFor installation.
+    required: false
+    default: https://watchfor.io
+  monitors:
+    description: Monitor ids or exact names, one per line or comma-separated on one line.
+    required: false
+  tags:
+    description: >-
+      Monitor tags. maintenance covers every monitor with the tag (also ones
+      tagged while it runs); check checks every monitor with the tag; monitor
+      sets these tags; monitor-delete only deletes a monitor that carries them all.
+    required: false
+  name:
+    description: >-
+      maintenance: the window's name (default "Deploy owner/repo@sha").
+      maintenance-end: close the running window with this exact name.
+      monitor / monitor-delete: the monitor's exact name (at most 50 characters).
+    required: false
+  description:
+    description: Window or monitor description. Defaults to the workflow, commit and a link to this run.
+    required: false
+  duration:
+    description: Longest the maintenance window may stay open, 5 minutes to 30 days, e.g. 30m, 2h. It closes earlier when the job ends (maintenance) or on maintenance-end.
+    required: false
+    default: 30m
+  maintenance-id:
+    description: maintenance-end only. The maintenance-id output of the maintenance-start step.
+    required: false
+  close:
+    description: >-
+      How a window is closed. end switches it off and keeps it on record
+      (alerts resume within a minute); delete removes it (alerts resume at once).
+    required: false
+    default: end
+  exclude-from-uptime:
+    description: Leave the window's time out of uptime and SLA figures.
+    required: false
+    default: "true"
+  url:
+    description: "check: the target of the live checks. monitor: the monitor's target (e.g. the preview URL)."
+    required: false
+  diagnostics:
+    description: >-
+      check: live checks to run against url from WatchFor's probe network,
+      e.g. http-headers, ssl-check, dns-lookup, tls-grade, diagnose-target.
+    required: false
+  diagnostic-options:
+    description: 'check: options per live check as JSON, e.g. {"dns-lookup": {"recordType": "AAAA"}}.'
+    required: false
+  expected-status:
+    description: HTTP status codes http-headers and api-tester accept, e.g. 200, 2xx, 200-399, "200,301".
+    required: false
+    default: 200-399
+  min-grade:
+    description: Fail a graded live check (tls-grade, http-headers, …) below this WatchFor Grade (A+, A, B, C, D, F).
+    required: false
+  fail-on:
+    description: When check fails the job. error (default) = any failed check; warning = also warnings and skipped monitors; never = report only.
+    required: false
+    default: error
+  timeout:
+    description: "check: seconds to wait for monitor results."
+    required: false
+    default: "300"
+  type:
+    description: "monitor: the monitor type (http, api, ssl, dns, tcp, heartbeat, …)."
+    required: false
+    default: http
+  interval:
+    description: "monitor: seconds between checks, e.g. 60, 5m. Default the type's default, raised to the plan's minimum."
+    required: false
+  locations:
+    description: 'monitor: location ids, names or cities, e.g. "Frankfurt, London". Default one location in each of up to 3 regions.'
+    required: false
+  config:
+    description: 'monitor: type-specific settings as JSON, e.g. {"keywordValue": "Welcome", "timeoutSeconds": 10}. Field names per type: GET /api/v1/meta/monitor-types.'
+    required: false
+
+outputs:
+  maintenance-id:
+    description: The maintenance window's id (maintenance, maintenance-start).
+  maintenance-ends-at:
+    description: When the window ends at the latest, ISO 8601 (maintenance, maintenance-start).
+  result:
+    description: check — passed, warning or failed.
+  failed:
+    description: check — number of checks that failed or could not run.
+  results:
+    description: check — every result as JSON (kind, name, target, outcome, detail, location, grade, url).
+  monitor-id:
+    description: monitor — the monitor's id.
+  monitor-url:
+    description: monitor — the monitor's page in the dashboard.
+  created:
+    description: monitor — true when the monitor was created by this step.
+  ping-url:
+    description: monitor (type heartbeat) — the URL your job pings.
+  deleted:
+    description: monitor-delete — number of monitors deleted.
+  deleted-ids:
+    description: monitor-delete — comma-separated ids of the deleted monitors.
+
+runs:
+  using: node24
+  main: dist/index.js
+  post: dist/post.js

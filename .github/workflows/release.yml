@@ -1,0 +1,48 @@
+name: release
+on:
+  release:
+    types: [published]
+permissions: {}
+concurrency:
+  group: release
+jobs:
+  # GitHub's guidance for actions: users reference the major tag (v1), which
+  # moves to each new release of that major version. The release tag itself
+  # (v1.2.3) is never moved.
+  major-tag:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write # move the major tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: The tag, package.json and the bundle agree
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -eu
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::release tag $TAG is not vX.Y.Z"; exit 1 ;; esac
+          VERSION=$(node -p 'require("./package.json").version')
+          [ "v$VERSION" = "$TAG" ] || { echo "::error::package.json says $VERSION, the tag is $TAG"; exit 1; }
+          grep -q "ACTION_VERSION = \"$VERSION\"" src/client.ts || { echo "::error::src/client.ts ACTION_VERSION is not $VERSION"; exit 1; }
+          npm ci
+          npm test
+          npm run build
+          [ -z "$(git status --porcelain -- dist)" ] || { echo "::error::dist/ does not match the source at $TAG"; exit 1; }
+      - name: Move the major tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -eu
+          MAJOR="${TAG%%.*}"
+          git tag -f "$MAJOR" "$TAG^{commit}"
+          git push -f origin "refs/tags/$MAJOR"
+          echo "$MAJOR now points at $TAG ($(git rev-parse --short "$TAG^{commit}"))" >> "$GITHUB_STEP_SUMMARY"

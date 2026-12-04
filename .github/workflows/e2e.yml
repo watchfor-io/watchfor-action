@@ -1,0 +1,51 @@
+name: e2e
+# Runs the action from this commit against a real WatchFor test organization.
+# Needs the repository secret WATCHFOR_TEST_API_KEY (read+write key of a
+# test organization); creates and deletes a monitor tagged gha-e2e.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: e2e
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    env:
+      NAME: gha-e2e ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: monitor
+        uses: ./
+        with:
+          api-key: ${{ secrets.WATCHFOR_TEST_API_KEY }}
+          command: monitor
+          name: ${{ env.NAME }}
+          url: https://example.com
+          tags: gha-e2e
+          config: '{"notificationGroupIds": []}'
+
+      - uses: ./
+        with:
+          api-key: ${{ secrets.WATCHFOR_TEST_API_KEY }}
+          command: maintenance
+          tags: gha-e2e
+          duration: 10m
+
+      - uses: ./
+        with:
+          api-key: ${{ secrets.WATCHFOR_TEST_API_KEY }}
+          command: check
+          monitors: ${{ steps.monitor.outputs.monitor-id }}
+          url: https://example.com
+          diagnostics: http-headers, ssl-check
+          timeout: 180
+
+      - if: always()
+        uses: ./
+        with:
+          api-key: ${{ secrets.WATCHFOR_TEST_API_KEY }}
+          command: monitor-delete
+          name: ${{ env.NAME }}
+          tags: gha-e2e
