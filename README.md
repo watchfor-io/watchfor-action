@@ -301,8 +301,7 @@ jobs:
 
 The action needs nothing from the runner beyond the Actions runner itself,
 so it works on GitHub-hosted macOS runners (`runs-on: macos-latest`) and
-on drop-in macOS runners such as [GetMac](https://getmac.io)'s Apple
-Silicon runners (`runs-on: getmac`). CI runs the action on `ubuntu-latest`
+on self-hosted Macs. CI runs the action on `ubuntu-latest`
 and `macos-latest` on every change. A self-hosted runner needs a runner
 version that runs `node24` actions.
 
@@ -317,7 +316,7 @@ Move the step above the upload to block the upload instead.
 ```yaml
 jobs:
   beta:
-    runs-on: getmac # or macos-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - run: bundle exec fastlane beta # build, sign, upload to TestFlight
@@ -356,7 +355,7 @@ jobs:
 
   ios:
     needs: backend
-    runs-on: getmac # or macos-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - run: bundle exec fastlane release
@@ -373,7 +372,7 @@ the same monitors once the deploy is done.
 ### Heartbeat for nightly builds
 
 The [heartbeat example](#heartbeats-from-scheduled-jobs) above runs on a
-Mac as it is: change `runs-on` to `getmac` or keep `macos-latest`. Create
+Mac as it is, with `runs-on: macos-latest` or your own Mac. Create
 the monitor in cron mode with the workflow's schedule (`0 2 * * *`, UTC)
 and a grace period longer than the build.
 

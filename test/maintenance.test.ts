@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createClient } from "../src/client.js";
+import { ACTION_VERSION, createClient } from "../src/client.js";
 import {
 	buildWindowBody,
 	closeMessage,
@@ -110,7 +110,9 @@ describe("openWindow", () => {
 			"Bearer wf_live_test_secret_key",
 		);
 		expect(call?.headers.get("User-Agent")).toMatch(
-			/^watchfor-action\/1\.0\.0 watchfor-js\//,
+			new RegExp(
+				`^watchfor-action/${ACTION_VERSION.replaceAll(".", "\\.")} watchfor-js/`,
+			),
 		);
 		expect(waits).toHaveLength(1);
 		expect(waits[0]).toBeGreaterThan(START_LEAD_MS - 1000);
@@ -172,7 +174,9 @@ describe("closeWindow", () => {
 			/^watchfor-action:maintenance-end:[0-9a-f]{32}$/,
 		);
 		expect(post?.headers.get("User-Agent")).toMatch(
-			/^watchfor-action\/1\.0\.0 watchfor-js\//,
+			new RegExp(
+				`^watchfor-action/${ACTION_VERSION.replaceAll(".", "\\.")} watchfor-js/`,
+			),
 		);
 	});
 
