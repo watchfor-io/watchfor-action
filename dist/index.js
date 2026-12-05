@@ -19906,8 +19906,8 @@ var WatchFor = class _WatchFor {
       return null;
     if (!(error2 instanceof WatchForError))
       return null;
-    const retryable = error2.status === 429 || replayable && (error2.status >= 500 || error2.status === 0 && NO_RESPONSE_CODES.has(error2.code));
-    if (!retryable)
+    const retryable2 = error2.status === 429 || replayable && (error2.status >= 500 || error2.status === 0 && NO_RESPONSE_CODES.has(error2.code));
+    if (!retryable2)
       return null;
     return retryDelayMs(attempt, error2.retryAfterSeconds, this.maxRetryDelayMs);
   }
@@ -20532,6 +20532,216 @@ function errorMessage(error2) {
   return error2 instanceof Error ? error2.message : String(error2);
 }
 
+// src/heartbeat.ts
+var DEFAULT_INGEST_URL = "https://ingest.watchfor.io";
+var MAX_BODY_BYTES = 10 * 1024;
+var RUN_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+var TOKEN_RE = /^[A-Za-z0-9_-]{1,64}$/;
+var LOCAL_HOSTS2 = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
+function parsePingUrl(raw, usesDefaultBaseUrl) {
+  const text = raw.trim();
+  if (text === "") {
+    throw new InputError(
+      "heartbeat needs `ping-url`: the URL on the heartbeat monitor's Setup tab (https://ingest.watchfor.io/p/\u2026) or the ping-url output of a monitor step. Store it as a secret: anyone with the URL can ping the monitor."
+    );
+  }
+  if (!text.includes("/")) {
+    if (!isUuid(text)) {
+      throw new InputError(
+        "ping-url: expected the full ping URL from the monitor's Setup tab, or its token (a UUID)."
+      );
+    }
+    if (!usesDefaultBaseUrl) {
+      throw new InputError(
+        "ping-url: with a non-production base-url, pass the full ping URL from the monitor's Setup tab, not only the token."
+      );
+    }
+    return { origin: DEFAULT_INGEST_URL, token: text.toLowerCase() };
+  }
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new InputError(
+      "ping-url: not a URL. Copy it from the heartbeat monitor's Setup tab (https://ingest.watchfor.io/p/\u2026)."
+    );
+  }
+  const local = LOCAL_HOSTS2.has(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
+    throw new InputError(
+      "ping-url: must start with https:// (the URL carries the monitor's token)."
+    );
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new InputError(
+      "ping-url: remove the query string and anything after the token. Use run-id instead of ?rid=."
+    );
+  }
+  const m = /^\/p\/([^/]+)\/?$/.exec(url.pathname);
+  if (!m) {
+    if (/^\/p\/[^/]+\/./.test(url.pathname)) {
+      throw new InputError(
+        "ping-url: end it at the token, without /start, /fail or an exit code. Set `status` instead."
+      );
+    }
+    throw new InputError(
+      "ping-url: expected https://ingest.watchfor.io/p/<token>, the URL on the heartbeat monitor's Setup tab."
+    );
+  }
+  const token = decodeURIComponent(m[1]);
+  if (!TOKEN_RE.test(token)) {
+    throw new InputError(
+      "ping-url: the token after /p/ is not one WatchFor issues. Copy the URL again from the monitor's Setup tab."
+    );
+  }
+  return { origin: url.origin, token };
+}
+function parseSignal(raw) {
+  const text = (raw.trim() || "success").toLowerCase();
+  switch (text) {
+    case "success":
+    case "succeeded":
+      return { kind: "success" };
+    case "start":
+      return { kind: "start" };
+    case "fail":
+    case "failure":
+    case "failed":
+      return { kind: "fail" };
+    case "cancelled":
+    case "canceled":
+      return { kind: "none", reason: "the job was cancelled" };
+    case "skipped":
+      return { kind: "none", reason: "the job was skipped" };
+  }
+  if (/^\d{1,3}$/.test(text) && Number(text) <= 255) {
+    return { kind: "exit", code: Number(text) };
+  }
+  throw new InputError(
+    `status: use success, fail, start or an exit code 0-255; job.status values (success, failure, cancelled) work too (got "${raw.trim()}").`
+  );
+}
+function parseRunId(raw) {
+  const text = raw.trim();
+  if (text !== "" && !RUN_ID_RE.test(text)) {
+    throw new InputError(
+      "run-id: up to 64 letters, digits and . _ : - (WatchFor drops any other run id)."
+    );
+  }
+  return text;
+}
+function defaultRunId(runId, runAttempt) {
+  if (!runId) return "";
+  const rid = `${runId}-${runAttempt || "1"}`;
+  return RUN_ID_RE.test(rid) ? rid : "";
+}
+function signalUrl(target, signal, runId) {
+  let path2 = `${target.origin}/p/${encodeURIComponent(target.token)}`;
+  if (signal.kind === "start") path2 += "/start";
+  else if (signal.kind === "fail") path2 += "/fail";
+  else if (signal.kind === "exit") path2 += `/${signal.code}`;
+  return runId ? `${path2}?rid=${encodeURIComponent(runId)}` : path2;
+}
+function signalLabel(signal) {
+  switch (signal.kind) {
+    case "success":
+      return "success";
+    case "start":
+      return "start";
+    case "fail":
+      return "failure";
+    case "exit":
+      return `exit code ${signal.code}`;
+    case "none":
+      return "none";
+  }
+}
+function cutBytes(text, max) {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= max) return text;
+  let end = max;
+  while (end > 0 && (bytes[end] & 192) === 128) end--;
+  return bytes.subarray(0, end).toString("utf8");
+}
+var RETRY_AFTER_MAX_MS = 3e4;
+function retryDelay(attempt, retryAfter, random) {
+  const seconds = retryAfter === null ? Number.NaN : Number(retryAfter);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(seconds * 1e3, RETRY_AFTER_MAX_MS);
+  }
+  const base = Math.min(1e3 * 2 ** attempt, RETRY_AFTER_MAX_MS);
+  return Math.round(base * (1 + random() * 0.25));
+}
+function describeStatus(status, text) {
+  switch (status) {
+    case 404:
+      return "WatchFor does not know this ping URL (HTTP 404). Copy it again from the heartbeat monitor's Setup tab: it is not the monitor's id, and it stops working when the monitor is deleted.";
+    case 429:
+      return "the ping was rate limited (HTTP 429): more than 120 pings a minute for this monitor, or 600 from this runner's address.";
+    case 503:
+      return "WatchFor could not record the ping (HTTP 503).";
+  }
+  if (status >= 300 && status < 400) {
+    return `the ping URL answered with a redirect (HTTP ${status}). Use the https:// URL from the monitor's Setup tab.`;
+  }
+  const said = text.trim().replace(/\s+/g, " ").slice(0, 120);
+  return `WatchFor answered HTTP ${status}${said ? ` (${said})` : ""}.`;
+}
+function retryable(status) {
+  return status === 429 || status >= 500;
+}
+async function sendPing(opts) {
+  const doFetch = opts.fetch ?? fetch;
+  const wait = opts.sleep ?? sleep;
+  const random = opts.random ?? Math.random;
+  const maxRetries = opts.maxRetries ?? 4;
+  const timeoutMs = opts.timeoutMs ?? 15e3;
+  let last = { ok: false, status: 0, attempts: 0, detail: "" };
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let retryAfter = null;
+    try {
+      const res = await doFetch(opts.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "User-Agent": opts.userAgent
+        },
+        body: opts.body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      const text = await res.text().catch(() => "");
+      if (res.status === 200) {
+        return { ok: true, status: 200, attempts: attempt + 1, detail: "" };
+      }
+      last = {
+        ok: false,
+        status: res.status,
+        attempts: attempt + 1,
+        detail: describeStatus(res.status, text)
+      };
+      if (!retryable(res.status)) return last;
+      retryAfter = res.headers.get("retry-after");
+    } catch (error2) {
+      const cause = error2 instanceof Error && error2.cause instanceof Error ? error2.cause.message : error2 instanceof Error ? error2.message : String(error2);
+      last = {
+        ok: false,
+        status: 0,
+        attempts: attempt + 1,
+        detail: error2 instanceof Error && error2.name === "TimeoutError" ? `no answer within ${Math.round(timeoutMs / 1e3)} s.` : `the ping could not be sent (${cause}).`
+      };
+    }
+    if (attempt < maxRetries) {
+      const delay = retryDelay(attempt, retryAfter, random);
+      opts.log?.(
+        `Ping attempt ${attempt + 1} failed: ${last.detail} Retrying in ${Math.ceil(delay / 1e3)} s.`
+      );
+      await wait(delay);
+    }
+  }
+  return last;
+}
+
 // src/inputs.ts
 var COMMANDS = [
   "maintenance",
@@ -20539,17 +20749,12 @@ var COMMANDS = [
   "maintenance-end",
   "check",
   "monitor",
-  "monitor-delete"
+  "monitor-delete",
+  "heartbeat"
 ];
 var GRADES = ["A+", "A", "B", "C", "D", "F"];
 var DEFAULT_BASE_URL = "https://watchfor.io";
 function parseInputs(read) {
-  const apiKey = read("api-key").trim();
-  if (!apiKey) {
-    throw new InputError(
-      "api-key is empty. Create an API key in WatchFor (Settings \u2192 API keys, read+write scope), store it as a repository secret such as WATCHFOR_API_KEY and pass it as api-key from secrets.WATCHFOR_API_KEY. Secrets are not passed to workflows triggered from forks."
-    );
-  }
   const commandRaw = read("command").trim().toLowerCase();
   if (!COMMANDS.includes(commandRaw)) {
     throw new InputError(
@@ -20557,6 +20762,12 @@ function parseInputs(read) {
     );
   }
   const command = commandRaw;
+  const apiKey = read("api-key").trim();
+  if (!apiKey && command !== "heartbeat") {
+    throw new InputError(
+      "api-key is empty. Create an API key in WatchFor (Settings \u2192 API keys, read+write scope), store it as a repository secret such as WATCHFOR_API_KEY and pass it as api-key from secrets.WATCHFOR_API_KEY. Secrets are not passed to workflows triggered from forks."
+    );
+  }
   const baseUrl = (read("base-url").trim() || DEFAULT_BASE_URL).replace(
     /\/+$/,
     ""
@@ -20628,8 +20839,16 @@ function parseInputs(read) {
     type: (read("type").trim() || "http").toLowerCase(),
     interval,
     locations: parseList(read("locations")),
-    config: read("config").trim() ? parseJsonObject(read("config"), "config") : void 0
+    config: read("config").trim() ? parseJsonObject(read("config"), "config") : void 0,
+    ping: null,
+    signal: { kind: "success" },
+    runId: ""
   };
+  if (command === "heartbeat") {
+    inputs.ping = parsePingUrl(read("ping-url"), baseUrl === DEFAULT_BASE_URL);
+    inputs.signal = parseSignal(read("status"));
+    inputs.runId = parseRunId(read("run-id"));
+  }
   validateForCommand(inputs);
   return inputs;
 }
@@ -21846,12 +22065,67 @@ async function monitorDelete(client, inputs) {
   setOutput("deleted", String(deleted.length));
   setOutput("deleted-ids", deleted.map((m) => m.id).join(","));
 }
+async function heartbeat(inputs, ctx) {
+  const signal = inputs.signal;
+  if (signal.kind === "none") {
+    const message2 = `No heartbeat ping sent: ${signal.reason}. If no other run pings in time, the monitor reports a missed schedule.`;
+    info(message2);
+    await writeSummary(`### WatchFor heartbeat skipped
+
+${message2}
+`);
+    return;
+  }
+  const target = inputs.ping;
+  const runId = inputs.runId || defaultRunId(ctx.runId, ctx.runAttempt);
+  const body = cutBytes(
+    inputs.description || defaultDescription(ctx),
+    MAX_BODY_BYTES
+  );
+  const label = signalLabel(signal);
+  const result = await sendPing({
+    url: signalUrl(target, signal, runId),
+    body,
+    userAgent: USER_AGENT,
+    log: (m) => info(m)
+  });
+  const rid = runId ? `, run id ${runId}` : "";
+  if (result.ok) {
+    const tries = result.attempts > 1 ? ` after ${result.attempts} attempts` : "";
+    info(`Heartbeat ping recorded by WatchFor${tries}: ${label}${rid}.`);
+    const meaning = signal.kind === "start" ? "The run is open; the finish ping with the same run id measures its duration." : signal.kind === "success" || signal.kind === "exit" && signal.code === 0 ? "The run checked in and the monitor's schedule starts over." : "A failure still counts as a check-in: the monitor reports a failed run, not a missed one.";
+    await writeSummary(
+      `### WatchFor heartbeat sent
+
+Ping: **${label}**${runId ? `, run id \`${runId}\`` : ""}, recorded at ${utc((/* @__PURE__ */ new Date()).toISOString())}. ${meaning}
+`
+    );
+    return;
+  }
+  const message = `Heartbeat ping (${label}) not delivered after ${result.attempts} attempt${result.attempts === 1 ? "" : "s"}: ${result.detail}`;
+  await writeSummary(
+    `### WatchFor heartbeat not delivered
+
+${message} If no ping arrives in time, the monitor reports a missed schedule.
+`
+  );
+  if (inputs.failOn === "never") warning(message);
+  else setFailed(message);
+}
 async function run() {
   const rawKey = getInput("api-key");
   if (rawKey) setSecret(rawKey.trim());
+  const rawPing = getInput("ping-url");
+  if (rawPing) setSecret(rawPing.trim());
   try {
     const inputs = parseInputs((name) => getInput(name));
     const ctx = readRunContext();
+    if (inputs.command === "heartbeat") {
+      if (inputs.ping) setSecret(inputs.ping.token);
+      debug(`watchfor-action ${ACTION_VERSION}, command heartbeat`);
+      await heartbeat(inputs, ctx);
+      return;
+    }
     const client = createClient({
       apiKey: inputs.apiKey,
       baseUrl: inputs.baseUrl

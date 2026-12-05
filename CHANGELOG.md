@@ -3,6 +3,24 @@
 Releases are tagged `vX.Y.Z`; `v1` points at the latest 1.x release. Dates
 are the day the tag was pushed.
 
+## Unreleased (1.1.0)
+
+- `heartbeat`: pings a heartbeat monitor from a scheduled job, so a
+  nightly build that fails or never runs raises an incident. Takes the
+  monitor's `ping-url` (no API key needed) and `status`: `success`,
+  `fail`, `start`, an exit code, or `job.status` as it is (`cancelled`
+  sends nothing). A start and its finish pair up by `run-id`, which
+  defaults to the workflow run and attempt, so WatchFor measures the run's
+  duration. Retries network errors, 429 and 5xx with backoff, masks the
+  ping URL, and writes a line to the job summary.
+- `api-key` is no longer required by `action.yml`; every command except
+  `heartbeat` still needs it and says so when it is missing.
+- CI runs the action on `macos-latest` as well as `ubuntu-latest`, with
+  the heartbeat steps against a local stand-in for the ping endpoint.
+- README: heartbeats from scheduled jobs, macOS and iOS pipelines
+  (GitHub-hosted and drop-in macOS runners), and a GitLab CI example
+  whose `date` call works on macOS too.
+
 ## 1.0.0 — 2026-12-04
 
 First release.

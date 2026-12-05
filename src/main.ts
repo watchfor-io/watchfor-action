@@ -6,9 +6,23 @@ import {
 	createClient,
 	dashboardOrigin,
 	describeApiError,
+	USER_AGENT,
 } from "./client.js";
 import { type CheckResult, shouldFail, verdictOf } from "./evaluate.js";
-import { type RunContext, readRunContext } from "./github.js";
+import {
+	defaultDescription,
+	type RunContext,
+	readRunContext,
+} from "./github.js";
+import {
+	cutBytes,
+	defaultRunId,
+	MAX_BODY_BYTES,
+	type PingTarget,
+	sendPing,
+	signalLabel,
+	signalUrl,
+} from "./heartbeat.js";
 import { type Inputs, parseInputs } from "./inputs.js";
 import {
 	assertWindowId,
@@ -225,13 +239,71 @@ async function monitorDelete(client: WatchFor, inputs: Inputs): Promise<void> {
 	core.setOutput("deleted-ids", deleted.map((m) => m.id).join(","));
 }
 
+/**
+ * Pings a heartbeat monitor. No API key and no API call: the ping URL is
+ * the credential, so it is masked like one and never printed.
+ */
+async function heartbeat(inputs: Inputs, ctx: RunContext): Promise<void> {
+	const signal = inputs.signal;
+	if (signal.kind === "none") {
+		const message = `No heartbeat ping sent: ${signal.reason}. If no other run pings in time, the monitor reports a missed schedule.`;
+		core.info(message);
+		await writeSummary(`### WatchFor heartbeat skipped\n\n${message}\n`);
+		return;
+	}
+	const target = inputs.ping as PingTarget;
+	const runId = inputs.runId || defaultRunId(ctx.runId, ctx.runAttempt);
+	const body = cutBytes(
+		inputs.description || defaultDescription(ctx),
+		MAX_BODY_BYTES,
+	);
+	const label = signalLabel(signal);
+	const result = await sendPing({
+		url: signalUrl(target, signal, runId),
+		body,
+		userAgent: USER_AGENT,
+		log: (m) => core.info(m),
+	});
+	const rid = runId ? `, run id ${runId}` : "";
+	if (result.ok) {
+		const tries =
+			result.attempts > 1 ? ` after ${result.attempts} attempts` : "";
+		core.info(`Heartbeat ping recorded by WatchFor${tries}: ${label}${rid}.`);
+		const meaning =
+			signal.kind === "start"
+				? "The run is open; the finish ping with the same run id measures its duration."
+				: signal.kind === "success" ||
+						(signal.kind === "exit" && signal.code === 0)
+					? "The run checked in and the monitor's schedule starts over."
+					: "A failure still counts as a check-in: the monitor reports a failed run, not a missed one.";
+		await writeSummary(
+			`### WatchFor heartbeat sent\n\nPing: **${label}**${runId ? `, run id \`${runId}\`` : ""}, recorded at ${utc(new Date().toISOString())}. ${meaning}\n`,
+		);
+		return;
+	}
+	const message = `Heartbeat ping (${label}) not delivered after ${result.attempts} attempt${result.attempts === 1 ? "" : "s"}: ${result.detail}`;
+	await writeSummary(
+		`### WatchFor heartbeat not delivered\n\n${message} If no ping arrives in time, the monitor reports a missed schedule.\n`,
+	);
+	if (inputs.failOn === "never") core.warning(message);
+	else core.setFailed(message);
+}
+
 export async function run(): Promise<void> {
-	// Mask the key before anything else can print it.
+	// Mask the credentials before anything else can print them.
 	const rawKey = core.getInput("api-key");
 	if (rawKey) core.setSecret(rawKey.trim());
+	const rawPing = core.getInput("ping-url");
+	if (rawPing) core.setSecret(rawPing.trim());
 	try {
 		const inputs = parseInputs((name) => core.getInput(name));
 		const ctx = readRunContext();
+		if (inputs.command === "heartbeat") {
+			if (inputs.ping) core.setSecret(inputs.ping.token);
+			core.debug(`watchfor-action ${ACTION_VERSION}, command heartbeat`);
+			await heartbeat(inputs, ctx);
+			return;
+		}
 		const client = createClient({
 			apiKey: inputs.apiKey,
 			baseUrl: inputs.baseUrl,

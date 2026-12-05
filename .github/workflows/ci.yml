@@ -35,12 +35,26 @@ jobs:
           fi
       - run: node scripts/check-action-yml.mjs
 
-  # Loads action.yml and runs the committed bundle on a real runner, without
-  # a key: it must fail with the setup hint, not crash.
+  # Loads action.yml and runs the committed bundle on real Linux and macOS
+  # runners (the action is plain JavaScript on the runner's own Node, so
+  # this is what a GitHub-hosted macOS runner or a drop-in macOS runner
+  # does with it). Without a key it must fail with the setup hint, not
+  # crash; heartbeat pings, which need no key, go to a local stand-in for
+  # WatchFor's ping endpoint.
   smoke:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      TOKEN: 0d6c4f3e-5a2b-4c1d-9e8f-7a6b5c4d3e2f
+      FLAKY: f1aky-4c1d-9e8f-7a6b5c4d3e2f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - id: run
         continue-on-error: true
         uses: ./
@@ -53,6 +67,49 @@ jobs:
         run: |
           echo "::error::expected the step to fail without an API key (outcome: ${{ steps.run.outcome }})"
           exit 1
+
+      - name: Start a stand-in for the ping endpoint
+        run: |
+          nohup node scripts/mock-ingest.mjs "$RUNNER_TEMP/ingest" > "$RUNNER_TEMP/ingest.log" 2>&1 &
+          for _ in $(seq 1 50); do
+            [ -s "$RUNNER_TEMP/ingest/port" ] && break
+            sleep 0.2
+          done
+          echo "INGEST=http://127.0.0.1:$(cat "$RUNNER_TEMP/ingest/port")" >> "$GITHUB_ENV"
+      - name: heartbeat start (no api-key)
+        uses: ./
+        with:
+          command: heartbeat
+          ping-url: ${{ env.INGEST }}/p/${{ env.TOKEN }}
+          status: start
+      - name: heartbeat failure with its own run id and body
+        uses: ./
+        with:
+          command: heartbeat
+          ping-url: ${{ env.INGEST }}/p/${{ env.TOKEN }}
+          status: failure
+          run-id: smoke-custom-rid
+          description: custom ping body
+      - name: heartbeat with job.status
+        uses: ./
+        with:
+          command: heartbeat
+          ping-url: ${{ env.INGEST }}/p/${{ env.TOKEN }}
+          status: ${{ job.status }}
+      - name: heartbeat retried after a 503
+        uses: ./
+        with:
+          command: heartbeat
+          ping-url: ${{ env.INGEST }}/p/${{ env.FLAKY }}
+          status: "137"
+      - name: heartbeat for a cancelled job sends nothing
+        uses: ./
+        with:
+          command: heartbeat
+          ping-url: ${{ env.INGEST }}/p/${{ env.TOKEN }}
+          status: cancelled
+      - name: The pings arrived as sent
+        run: node scripts/check-smoke-pings.mjs "$RUNNER_TEMP/ingest" "$TOKEN" "$FLAKY"
 
   contract:
     runs-on: ubuntu-latest

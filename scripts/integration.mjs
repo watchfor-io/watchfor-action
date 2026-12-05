@@ -331,6 +331,58 @@ await scenario("monitor-delete: tag guard, delete, delete again", async () => {
 	assert.equal(again.outputs.deleted, "0");
 });
 
+await scenario(
+	"heartbeat: monitor step → start and finish pings pair, no API key",
+	async () => {
+		const created = await runStep({
+			...common,
+			command: "monitor",
+			type: "heartbeat",
+			name: `${TEST_TAG} heartbeat`,
+			tags: TEST_TAG,
+			config:
+				'{"scheduleMode": "period", "periodSeconds": 3600, "graceSeconds": 600, "notificationGroupIds": []}',
+		});
+		show("heartbeat monitor", created);
+		assert.equal(created.main.code, 0);
+		const pingUrl = created.outputs["ping-url"];
+		const id = created.outputs["monitor-id"];
+		assert.match(pingUrl, /^https:\/\/.+\/p\/[0-9a-f-]{36}$/);
+		const token = pingUrl.split("/p/")[1];
+		const rid = `${TEST_TAG}-${Date.now()}`;
+		for (const status of ["start", "success", "failure"]) {
+			const s = await runStep({
+				command: "heartbeat",
+				"base-url": BASE,
+				"ping-url": pingUrl,
+				status,
+				...(status === "failure" ? {} : { "run-id": rid }),
+			});
+			show(`heartbeat ${status}`, s);
+			assert.equal(s.main.code, 0);
+			assert.match(s.main.stdout, /Heartbeat ping recorded by WatchFor/);
+			assert.match(s.main.stdout, new RegExp(`::add-mask::${token}`));
+			const visible = s.main.stdout.replace(/^::add-mask::.*$/gm, "");
+			assert.ok(!visible.includes(token), "the token was printed");
+			assert.ok(!s.summary.includes(token), "the token is in the summary");
+			await sleep(2_000);
+		}
+		let events = [];
+		for (let i = 0; i < 10 && events.length < 3; i++) {
+			await sleep(3_000);
+			const page = await wf.monitors.checks(id, { hours: 1, limit: 10 });
+			events = page.data.map((c) => `${c.event}:${c.run_id}`);
+		}
+		assert.ok(events.includes(`start:${rid}`), events.join(", "));
+		assert.ok(events.includes(`finish:${rid}`), events.join(", "));
+		assert.ok(
+			events.some((e) => e.startsWith("fail:")),
+			events.join(", "),
+		);
+		await wf.monitors.delete(id);
+	},
+);
+
 // Clean up anything a failed scenario left behind.
 for await (const m of wf.monitors.iterate({ tag: TEST_TAG })) {
 	console.log(`cleanup: deleting leftover monitor ${m.id}`);

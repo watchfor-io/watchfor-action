@@ -1,5 +1,5 @@
 name: WatchFor Monitoring
-description: Mute alerts while you deploy, verify the release with live checks, and give every preview environment its own monitor.
+description: Mute alerts while you deploy, verify the release with live checks, monitor previews and ping heartbeat monitors.
 author: WatchFor
 branding:
   icon: activity
@@ -7,12 +7,15 @@ branding:
 
 inputs:
   api-key:
-    description: WatchFor API key with read+write scope (Settings → API keys). Pass it from a secret.
-    required: true
+    description: >-
+      WatchFor API key with read+write scope (Settings → API keys). Pass it
+      from a secret. Every command needs it except heartbeat.
+    required: false
   command:
     description: >-
       What to do: maintenance (open a window now, closed when the job ends),
-      maintenance-start, maintenance-end, check, monitor or monitor-delete.
+      maintenance-start, maintenance-end, check, monitor, monitor-delete or
+      heartbeat (ping a heartbeat monitor).
     required: true
   base-url:
     description: WatchFor address. Change it only for a non-production WatchFor installation.
@@ -34,7 +37,9 @@ inputs:
       monitor / monitor-delete: the monitor's exact name (at most 50 characters).
     required: false
   description:
-    description: Window or monitor description. Defaults to the workflow, commit and a link to this run.
+    description: >-
+      Window or monitor description; for heartbeat, the text stored with the
+      ping (up to 10 KB). Defaults to the workflow, commit and a link to this run.
     required: false
   duration:
     description: Longest the maintenance window may stay open, 5 minutes to 30 days, e.g. 30m, 2h. It closes earlier when the job ends (maintenance) or on maintenance-end.
@@ -72,7 +77,10 @@ inputs:
     description: Fail a graded live check (tls-grade, http-headers, …) below this WatchFor Grade (A+, A, B, C, D, F).
     required: false
   fail-on:
-    description: When check fails the job. error (default) = any failed check; warning = also warnings and skipped monitors; never = report only.
+    description: >-
+      When check fails the job. error (default) = any failed check; warning =
+      also warnings and skipped monitors; never = report only. heartbeat:
+      never turns an undelivered ping into a warning.
     required: false
     default: error
   timeout:
@@ -91,6 +99,25 @@ inputs:
     required: false
   config:
     description: 'monitor: type-specific settings as JSON, e.g. {"keywordValue": "Welcome", "timeoutSeconds": 10}. Field names per type: GET /api/v1/meta/monitor-types.'
+    required: false
+  ping-url:
+    description: >-
+      heartbeat: the monitor's ping URL from its Setup tab
+      (https://ingest.watchfor.io/p/…), or only its token. Pass it from a
+      secret; anyone with it can ping the monitor.
+    required: false
+  status:
+    description: >-
+      heartbeat: success (default), fail, start, or an exit code 0-255.
+      job.status values work as they are: failure reports a failed run,
+      cancelled sends nothing.
+    required: false
+    default: success
+  run-id:
+    description: >-
+      heartbeat: pairs a start ping with its finish to measure the run's
+      duration. Default: this workflow run and attempt, so a start and a
+      finish in the same run pair up.
     required: false
 
 outputs:

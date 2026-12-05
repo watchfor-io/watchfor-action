@@ -20414,6 +20414,9 @@ function errorMessage(error2) {
   return error2 instanceof Error ? error2.message : String(error2);
 }
 
+// src/heartbeat.ts
+var MAX_BODY_BYTES = 10 * 1024;
+
 // src/inputs.ts
 var DEFAULT_BASE_URL = "https://watchfor.io";
 

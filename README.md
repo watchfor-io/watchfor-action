@@ -14,6 +14,13 @@ infrastructure monitoring:
   The job fails with a readable summary when something is down.
 - **`monitor`** and **`monitor-delete`**: give each preview environment its
   own monitor and remove it when the pull request closes.
+- **`heartbeat`**: ping a heartbeat monitor when a scheduled job finishes
+  (a nightly build, a release train), so a run that fails or never starts
+  raises an incident. Needs only the monitor's ping URL, no API key.
+
+It is a JavaScript action, so it runs the same on Linux, macOS and Windows
+runners, GitHub-hosted or not. See
+[macOS and iOS pipelines](#macos-and-ios-pipelines).
 
 ```yaml
 - uses: watchfor-io/watchfor-action@v1
@@ -229,32 +236,176 @@ jobs:
 - Outputs: `monitor-id`, `monitor-url`, `created`, and `ping-url` for a
   heartbeat monitor.
 
+## Heartbeats from scheduled jobs
+
+Some jobs fail by not running at all: the nightly build whose schedule was
+edited away, the runner pool that was empty all night. Nothing errors, so
+nothing alerts. A [heartbeat monitor](https://watchfor.io/docs/monitors/heartbeat)
+turns that around: WatchFor expects a ping on a schedule (every 24 hours,
+or a cron expression such as `0 2 * * *`, plus a grace period) and opens an
+incident when the ping does not arrive.
+
+```yaml
+on:
+  schedule:
+    - cron: "0 2 * * *"
+
+jobs:
+  nightly:
+    runs-on: macos-latest
+    steps:
+      - uses: watchfor-io/watchfor-action@v1
+        with:
+          command: heartbeat
+          ping-url: ${{ secrets.WATCHFOR_NIGHTLY_PING_URL }}
+          status: start
+
+      - uses: actions/checkout@v7
+      - run: ./scripts/nightly.sh
+
+      - if: always()
+        uses: watchfor-io/watchfor-action@v1
+        with:
+          command: heartbeat
+          ping-url: ${{ secrets.WATCHFOR_NIGHTLY_PING_URL }}
+          status: ${{ job.status }}
+```
+
+- **`ping-url`** is the URL on the monitor's **Setup** tab
+  (`https://ingest.watchfor.io/p/<token>`), or only the token. Store it as
+  a secret: anyone with it can ping the monitor. The action masks it and
+  never prints it. A `monitor` step with `type: heartbeat` returns it as
+  the `ping-url` output.
+- **`status`**: `success` (default), `fail`, `start`, or an exit code
+  `0`-`255`. The values of `job.status` work as they are: `failure` sends
+  a failure, `cancelled` sends nothing. WatchFor's default alert rules:
+  no ping in time is a critical _Missed schedule_ incident, a failure ping
+  is a _Run failed_ warning. A failure still counts as a check-in, so you
+  hear "the build failed", not "the build did not run".
+- **Run duration**: a `start` ping and the finish ping that follows it with
+  the same `run-id` measure how long the run took. The default run id is
+  the workflow run and attempt, so a start and a finish in the same run
+  pair up across jobs too.
+- **What the ping carries**: `description` (default: the workflow, commit
+  and a link to the run, up to 10 KB), shown with the ping in the monitor's
+  **Pings** tab.
+- **Delivery**: network errors, 429 and 5xx answers are retried with
+  backoff (four retries, honouring `Retry-After` up to 30 seconds). A ping
+  that cannot be delivered fails the step; `fail-on: never` makes it a
+  warning. Either way the monitor reports a missed schedule if no ping
+  arrives in time.
+- GitHub may start scheduled workflows late when it is busy, so give the
+  monitor a grace period that covers the delay plus the job's longest run.
+
+## macOS and iOS pipelines
+
+The action needs nothing from the runner beyond the Actions runner itself,
+so it works on GitHub-hosted macOS runners (`runs-on: macos-latest`) and
+on drop-in macOS runners such as [GetMac](https://getmac.io)'s Apple
+Silicon runners (`runs-on: getmac`). CI runs the action on `ubuntu-latest`
+and `macos-latest` on every change. A self-hosted runner needs a runner
+version that runs `node24` actions.
+
+Three jobs that catch what mobile release pipelines miss:
+
+### Check the API after a TestFlight upload
+
+The build is on its way to testers; make sure the backend it talks to is
+answering, and fail the job before anyone opens the app if it is not.
+Move the step above the upload to block the upload instead.
+
+```yaml
+jobs:
+  beta:
+    runs-on: getmac # or macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bundle exec fastlane beta # build, sign, upload to TestFlight
+
+      - uses: watchfor-io/watchfor-action@v1
+        with:
+          api-key: ${{ secrets.WATCHFOR_API_KEY }}
+          command: check
+          tags: mobile-api # the monitors of the app's backend
+          url: https://api.example.com/v2/health
+          diagnostics: api-tester, ssl-check
+          expected-status: 200
+```
+
+`ssl-check` fails when the API's certificate does not validate, which is
+what the app's network calls see too, and warns when it expires within 14
+days (`fail-on: warning` turns that into a failure).
+
+### Mute alerts while the backend deploys
+
+Backend and app often ship from one workflow. Wrap the backend deploy in a
+maintenance window on a Linux runner, and keep the Mac for the build:
+
+```yaml
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: watchfor-io/watchfor-action@v1
+        with:
+          api-key: ${{ secrets.WATCHFOR_API_KEY }}
+          command: maintenance
+          tags: mobile-api
+          duration: 20m
+      - run: ./deploy-backend.sh
+
+  ios:
+    needs: backend
+    runs-on: getmac # or macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bundle exec fastlane release
+      - uses: watchfor-io/watchfor-action@v1
+        with:
+          api-key: ${{ secrets.WATCHFOR_API_KEY }}
+          command: check
+          tags: mobile-api
+```
+
+The window closes when the `backend` job ends, and the `ios` job checks
+the same monitors once the deploy is done.
+
+### Heartbeat for nightly builds
+
+The [heartbeat example](#heartbeats-from-scheduled-jobs) above runs on a
+Mac as it is: change `runs-on` to `getmac` or keep `macos-latest`. Create
+the monitor in cron mode with the workflow's schedule (`0 2 * * *`, UTC)
+and a grace period longer than the build.
+
 ## Inputs
 
-| Input                 | Used by                                               | Default                       | Meaning                                                                                     |
-| --------------------- | ----------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------- |
-| `api-key`             | all                                                   | (required)                    | Read + write API key, from a secret                                                         |
-| `command`             | all                                                   | (required)                    | `maintenance`, `maintenance-start`, `maintenance-end`, `check`, `monitor`, `monitor-delete` |
-| `monitors`            | maintenance, check, monitor-delete                    |                               | Monitor ids or exact names                                                                  |
-| `tags`                | maintenance, check, monitor, monitor-delete           |                               | Monitor tags (see each command)                                                             |
-| `name`                | maintenance, maintenance-end, monitor, monitor-delete |                               | Window name, or the monitor's exact name                                                    |
-| `description`         | maintenance, monitor                                  | workflow, commit and run link | Window or monitor description                                                               |
-| `duration`            | maintenance                                           | `30m`                         | Longest the window stays open: `45`, `30m`, `2h`, `1d` (5 minutes to 30 days)               |
-| `maintenance-id`      | maintenance-end                                       |                               | The `maintenance-id` output of `maintenance-start`                                          |
-| `close`               | maintenance, maintenance-end                          | `end`                         | `end` or `delete`, see [Closing a window](#closing-a-window)                                |
-| `exclude-from-uptime` | maintenance                                           | `true`                        | Leave the window's time out of uptime and SLA                                               |
-| `url`                 | check, monitor                                        |                               | Live-check target; the monitor's target                                                     |
-| `diagnostics`         | check                                                 |                               | Live checks to run against `url`                                                            |
-| `diagnostic-options`  | check                                                 |                               | JSON options per live check                                                                 |
-| `expected-status`     | check                                                 | `200-399`                     | Status codes `http-headers` and `api-tester` accept: `200`, `2xx`, `200,301`                |
-| `min-grade`           | check                                                 |                               | Fail a graded check below this WatchFor Grade (`A+` … `F`)                                  |
-| `fail-on`             | check                                                 | `error`                       | `error`, `warning` or `never`                                                               |
-| `timeout`             | check                                                 | `300`                         | Seconds to wait for monitor results                                                         |
-| `type`                | monitor                                               | `http`                        | Monitor type                                                                                |
-| `interval`            | monitor                                               | type default                  | Seconds between checks: `60`, `5m`                                                          |
-| `locations`           | monitor                                               | spread over 3 regions         | Location ids, names or cities                                                               |
-| `config`              | monitor                                               |                               | Type-specific settings as JSON                                                              |
-| `base-url`            | all                                                   | `https://watchfor.io`         | Only for a non-production WatchFor installation                                             |
+| Input                 | Used by                                               | Default                       | Meaning                                                                                                  |
+| --------------------- | ----------------------------------------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `api-key`             | all except heartbeat                                  | (required)                    | Read + write API key, from a secret                                                                      |
+| `command`             | all                                                   | (required)                    | `maintenance`, `maintenance-start`, `maintenance-end`, `check`, `monitor`, `monitor-delete`, `heartbeat` |
+| `monitors`            | maintenance, check, monitor-delete                    |                               | Monitor ids or exact names                                                                               |
+| `tags`                | maintenance, check, monitor, monitor-delete           |                               | Monitor tags (see each command)                                                                          |
+| `name`                | maintenance, maintenance-end, monitor, monitor-delete |                               | Window name, or the monitor's exact name                                                                 |
+| `description`         | maintenance, monitor, heartbeat                       | workflow, commit and run link | Window or monitor description; the text stored with a ping                                               |
+| `duration`            | maintenance                                           | `30m`                         | Longest the window stays open: `45`, `30m`, `2h`, `1d` (5 minutes to 30 days)                            |
+| `maintenance-id`      | maintenance-end                                       |                               | The `maintenance-id` output of `maintenance-start`                                                       |
+| `close`               | maintenance, maintenance-end                          | `end`                         | `end` or `delete`, see [Closing a window](#closing-a-window)                                             |
+| `exclude-from-uptime` | maintenance                                           | `true`                        | Leave the window's time out of uptime and SLA                                                            |
+| `url`                 | check, monitor                                        |                               | Live-check target; the monitor's target                                                                  |
+| `diagnostics`         | check                                                 |                               | Live checks to run against `url`                                                                         |
+| `diagnostic-options`  | check                                                 |                               | JSON options per live check                                                                              |
+| `expected-status`     | check                                                 | `200-399`                     | Status codes `http-headers` and `api-tester` accept: `200`, `2xx`, `200,301`                             |
+| `min-grade`           | check                                                 |                               | Fail a graded check below this WatchFor Grade (`A+` … `F`)                                               |
+| `fail-on`             | check, heartbeat                                      | `error`                       | `error`, `warning` or `never` (heartbeat: `never` makes an undelivered ping a warning)                   |
+| `timeout`             | check                                                 | `300`                         | Seconds to wait for monitor results                                                                      |
+| `type`                | monitor                                               | `http`                        | Monitor type                                                                                             |
+| `interval`            | monitor                                               | type default                  | Seconds between checks: `60`, `5m`                                                                       |
+| `locations`           | monitor                                               | spread over 3 regions         | Location ids, names or cities                                                                            |
+| `config`              | monitor                                               |                               | Type-specific settings as JSON                                                                           |
+| `ping-url`            | heartbeat                                             |                               | The heartbeat monitor's ping URL (or token), from a secret                                               |
+| `status`              | heartbeat                                             | `success`                     | `success`, `fail`, `start`, an exit code `0`-`255`, or a `job.status` value                              |
+| `run-id`              | heartbeat                                             | run id and attempt            | Pairs a `start` with its finish to measure the run's duration                                            |
+| `base-url`            | all                                                   | `https://watchfor.io`         | Only for a non-production WatchFor installation                                                          |
 
 ## Outputs
 
@@ -291,9 +442,10 @@ active or upcoming at once; closed windows do not count.
 
 ## How the action behaves
 
-- **Secrets**: the key is masked in the log before anything else runs and
-  is only ever sent to `base-url` as a bearer token. Error messages repeat
-  the API's own message, never the request.
+- **Secrets**: the key and the ping URL are masked in the log before
+  anything else runs. The key is only ever sent to `base-url` as a bearer
+  token; `heartbeat` sends no key at all. Error messages repeat the API's
+  own message, never the request.
 - **Retries**: a 429 or 5xx answer is retried with exponential backoff
   (honouring `Retry-After` up to 30 seconds). Writes carry an
   `Idempotency-Key`, so a retried request never opens a second window or
@@ -301,8 +453,8 @@ active or upcoming at once; closed windows do not count.
 - **Failures are explicit**: an unknown monitor name or tag fails the step
   instead of checking nothing. Every refusal names the field or the limit,
   for example a read-only key or a plan's window limit.
-- **Runtime**: Node 24 (`runs.using: node24`), bundled with its two
-  dependencies, [`@actions/core`](https://github.com/actions/toolkit) and
+- **Runtime**: Node 24 (`runs.using: node24`) on Linux, macOS and Windows
+  runners, bundled with its two dependencies, [`@actions/core`](https://github.com/actions/toolkit) and
   the official [`watchfor`](https://www.npmjs.com/package/watchfor) SDK.
 
 ## Other CI systems
@@ -317,7 +469,7 @@ deploy:
     - |
       WINDOW=$(curl -sf https://watchfor.io/api/v1/maintenance-windows \
         -H "Authorization: Bearer $WATCHFOR_API_KEY" -H "Content-Type: application/json" \
-        -d "{\"name\":\"Deploy $CI_PROJECT_PATH@$CI_COMMIT_SHORT_SHA\",\"startsAt\":\"$(date -u -d @$(( $(date +%s) + 10 )) +%FT%TZ)\",\"durationMinutes\":30,\"monitorTags\":[\"production\"]}" \
+        -d "{\"name\":\"Deploy $CI_PROJECT_PATH@$CI_COMMIT_SHORT_SHA\",\"startsAt\":\"$(date -u -v+10S +%FT%TZ 2>/dev/null || date -u -d '+10 seconds' +%FT%TZ)\",\"durationMinutes\":30,\"monitorTags\":[\"production\"]}" \
         | jq -r .id)
     - echo "WINDOW=$WINDOW" > window.env
     - ./deploy.sh
@@ -326,6 +478,24 @@ deploy:
     - 'curl -sf -X PATCH "https://watchfor.io/api/v1/maintenance-windows/$WINDOW" -H "Authorization: Bearer $WATCHFOR_API_KEY" -H "Content-Type: application/json" -d "{\"enabled\":false}"'
 ```
 
+The `date` line works with both GNU `date` (Linux) and BSD `date` (macOS
+runners). A heartbeat needs no API key, only the ping URL:
+
+```yaml
+nightly:
+  script:
+    - curl -fsS --retry 3 "$WATCHFOR_PING_URL/start?rid=$CI_PIPELINE_ID"
+    - ./scripts/nightly.sh
+  after_script:
+    - |
+      case "$CI_JOB_STATUS" in
+        success) curl -fsS --retry 3 "$WATCHFOR_PING_URL?rid=$CI_PIPELINE_ID" ;;
+        failed) curl -fsS --retry 3 "$WATCHFOR_PING_URL/fail?rid=$CI_PIPELINE_ID" ;;
+      esac # canceled: no ping
+```
+
+More GitLab CI examples (post-deploy checks, macOS runners):
+[GitHub Actions and other CI](https://watchfor.io/docs/api/github-actions#gitlab-ci).
 The [SDKs](https://watchfor.io/docs/api#sdks--cli) for TypeScript, Python and
 Ruby wrap the same calls; their `watchfor` CLI reads status, incidents and
 checks from any shell.
