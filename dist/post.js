@@ -20358,7 +20358,7 @@ var WatchFor = class _WatchFor {
 };
 
 // src/client.ts
-var ACTION_VERSION = "1.0.0";
+var ACTION_VERSION = "1.1.0";
 var USER_AGENT = `watchfor-action/${ACTION_VERSION}`;
 function createClient(opts) {
   const baseFetch = opts.fetch ?? fetch;

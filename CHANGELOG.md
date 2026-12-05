@@ -3,7 +3,7 @@
 Releases are tagged `vX.Y.Z`; `v1` points at the latest 1.x release. Dates
 are the day the tag was pushed.
 
-## Unreleased (1.1.0)
+## 1.1.0 — 2026-12-05
 
 - `heartbeat`: pings a heartbeat monitor from a scheduled job, so a
   nightly build that fails or never runs raises an incident. Takes the
@@ -28,7 +28,7 @@ are the day the tag was pushed.
   the job goes on. Against a WatchFor installation without the end-now
   call, the action still switches the window off as before.
 - README: heartbeats from scheduled jobs, macOS and iOS pipelines
-  (GitHub-hosted and drop-in macOS runners), and a GitLab CI example
+  (GitHub-hosted and self-hosted Macs), and a GitLab CI example
   whose `date` call works on macOS too and whose `after_script` ends the
   window now.
 

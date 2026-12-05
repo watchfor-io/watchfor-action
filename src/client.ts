@@ -1,6 +1,6 @@
 import { WatchFor, WatchForError } from "watchfor";
 
-export const ACTION_VERSION = "1.0.0";
+export const ACTION_VERSION = "1.1.0";
 export const USER_AGENT = `watchfor-action/${ACTION_VERSION}`;
 
 export interface ClientOptions {
