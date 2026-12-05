@@ -20421,7 +20421,16 @@ var MAX_BODY_BYTES = 10 * 1024;
 var DEFAULT_BASE_URL = "https://watchfor.io";
 
 // src/maintenance.ts
+import { randomUUID } from "node:crypto";
 var FUTURE_GRACE_MS = 2 * 6e4;
+async function completeWindow(client, id, idempotencyKey2 = `watchfor-action:maintenance-end:${randomUUID().replaceAll("-", "")}`) {
+  const sdk = client;
+  return await sdk.request(
+    "POST",
+    `/maintenance-windows/${encodeURIComponent(id)}/complete`,
+    { idempotencyKey: idempotencyKey2 }
+  );
+}
 async function closeWindow(client, id, mode, now = /* @__PURE__ */ new Date()) {
   let win;
   try {
@@ -20446,10 +20455,29 @@ async function closeWindow(client, id, mode, now = /* @__PURE__ */ new Date()) {
         window: win
       };
     }
+  } catch (error2) {
+    if (isApiError(error2, 404)) return { outcome: "not-found", window: win };
+    throw new Error(
+      describeApiError(error2, `Closing maintenance window ${id}`)
+    );
+  }
+  try {
+    return { outcome: "ended", window: await completeWindow(client, id) };
+  } catch (error2) {
+    if (isApiError(error2, 409)) {
+      return { outcome: "not-running", window: win, detail: error2.message };
+    }
+    if (!isApiError(error2, 404)) {
+      throw new Error(
+        describeApiError(error2, `Ending maintenance window ${id}`)
+      );
+    }
+  }
+  try {
     const updated = await client.maintenanceWindows.update(id, {
       enabled: false
     });
-    return { outcome: "ended", window: updated };
+    return { outcome: "switched-off", window: updated };
   } catch (error2) {
     if (isApiError(error2, 404)) return { outcome: "not-found", window: win };
     throw new Error(
@@ -20457,11 +20485,15 @@ async function closeWindow(client, id, mode, now = /* @__PURE__ */ new Date()) {
     );
   }
 }
-function closeMessage(outcome, id, name) {
+function closeMessage(outcome, id, name, detail) {
   const label = name ? `"${name}" (${id})` : id;
   switch (outcome) {
     case "ended":
-      return `Maintenance window ${label} switched off; alerts resume within a minute.`;
+      return `Maintenance window ${label} ended now; alerts resume at once and its uptime exclusion stops here instead of at the planned end.`;
+    case "switched-off":
+      return `Maintenance window ${label} switched off; alerts resume within a minute. This WatchFor installation cannot end a window early, so its uptime exclusion runs to the planned end.`;
+    case "not-running":
+      return `Maintenance window ${label} is no longer running${detail ? ` (${detail.replace(/\.$/, "")})` : ""}; nothing to do.`;
     case "deleted":
       return `Maintenance window ${label} deleted; alerts resume now.`;
     case "removed-before-start":
@@ -20494,8 +20526,8 @@ async function post() {
         ""
       )
     });
-    const { outcome, window } = await closeWindow(client, id, close);
-    info(closeMessage(outcome, id, window?.name));
+    const { outcome, window, detail } = await closeWindow(client, id, close);
+    info(closeMessage(outcome, id, window?.name, detail));
   } catch (error2) {
     error(
       `Could not close maintenance window ${id}: ${errorMessage(error2)}. It ends on its own when its duration is over; close it earlier on the Maintenance page.`,

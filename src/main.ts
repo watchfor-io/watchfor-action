@@ -130,8 +130,12 @@ async function maintenanceEnd(client: WatchFor, inputs: Inputs): Promise<void> {
 		}
 		id = win.id as string;
 	}
-	const { outcome, window } = await closeWindow(client, id, inputs.close);
-	const message = closeMessage(outcome, id, window?.name);
+	const { outcome, window, detail } = await closeWindow(
+		client,
+		id,
+		inputs.close,
+	);
+	const message = closeMessage(outcome, id, window?.name, detail);
 	if (outcome === "scheduled-later") core.warning(message);
 	else core.info(message);
 }

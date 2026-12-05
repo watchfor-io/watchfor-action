@@ -18,6 +18,7 @@ const USED = [
 	["post", "/maintenance-windows"],
 	["get", "/maintenance-windows/{id}"],
 	["patch", "/maintenance-windows/{id}"],
+	["post", "/maintenance-windows/{id}/complete"],
 	["delete", "/maintenance-windows/{id}"],
 	["get", "/diagnostics"],
 	["post", "/diagnostics/{slug}"],

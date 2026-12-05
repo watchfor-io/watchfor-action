@@ -25,8 +25,8 @@ export async function post(): Promise<void> {
 				"",
 			),
 		});
-		const { outcome, window } = await closeWindow(client, id, close);
-		core.info(closeMessage(outcome, id, window?.name));
+		const { outcome, window, detail } = await closeWindow(client, id, close);
+		core.info(closeMessage(outcome, id, window?.name, detail));
 	} catch (error) {
 		core.error(
 			`Could not close maintenance window ${id}: ${errorMessage(error)}. It ends on its own when its duration is over; close it earlier on the Maintenance page.`,

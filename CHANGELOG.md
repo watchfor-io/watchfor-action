@@ -17,9 +17,20 @@ are the day the tag was pushed.
   `heartbeat` still needs it and says so when it is missing.
 - CI runs the action on `macos-latest` as well as `ubuntu-latest`, with
   the heartbeat steps against a local stand-in for the ping endpoint.
+- `close: end` (the default for `maintenance` and `maintenance-end`)
+  ends the window now instead of switching it off. A switched-off window
+  brought alerts back within a minute, but its time up to the planned end
+  still counted as maintenance, so an outage right after a short deploy
+  was left out of uptime and SLA. Now alerts resume at once, the uptime
+  exclusion stops when the job ends, and the window stays on the
+  Maintenance page. A window that is no longer running by then (its
+  `duration` ran out, or someone ended or switched it off) is logged and
+  the job goes on. Against a WatchFor installation without the end-now
+  call, the action still switches the window off as before.
 - README: heartbeats from scheduled jobs, macOS and iOS pipelines
   (GitHub-hosted and drop-in macOS runners), and a GitLab CI example
-  whose `date` call works on macOS too.
+  whose `date` call works on macOS too and whose `after_script` ends the
+  window now.
 
 ## 1.0.0 — 2026-12-04
 

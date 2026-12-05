@@ -50,8 +50,8 @@ inputs:
     required: false
   close:
     description: >-
-      How a window is closed. end switches it off and keeps it on record
-      (alerts resume within a minute); delete removes it (alerts resume at once).
+      How a window is closed. end ends it now and keeps it on record (alerts
+      resume at once, uptime counts again from that moment); delete removes it.
     required: false
     default: end
   exclude-from-uptime:
