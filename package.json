@@ -5,7 +5,7 @@
 	"description": "Official WatchFor GitHub Action: maintenance windows around deploys, post-deploy checks, preview-environment monitors.",
 	"license": "MIT",
 	"author": "WatchFor <hello@watchfor.io> (https://watchfor.io)",
-	"homepage": "https://watchfor.io/docs/integrations/github-actions",
+	"homepage": "https://watchfor.io/docs/api/github-actions",
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/watchfor-io/watchfor-action.git"
