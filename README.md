@@ -18,8 +18,8 @@ infrastructure monitoring:
   (a nightly build, a release train), so a run that fails or never starts
   raises an incident. Needs only the monitor's ping URL, no API key.
 
-It is a JavaScript action, so it runs the same on Linux, macOS and Windows
-runners, GitHub-hosted or not. See
+It is a JavaScript action with no shell steps, so it runs wherever the
+Actions runner runs; CI runs it on Linux and macOS runners. See
 [macOS and iOS pipelines](#macos-and-ios-pipelines).
 
 ```yaml
@@ -453,7 +453,7 @@ active or upcoming at once; closed windows do not count.
 - **Failures are explicit**: an unknown monitor name or tag fails the step
   instead of checking nothing. Every refusal names the field or the limit,
   for example a read-only key or a plan's window limit.
-- **Runtime**: Node 24 (`runs.using: node24`) on Linux, macOS and Windows
+- **Runtime**: Node 24 (`runs.using: node24`), tested on Linux and macOS
   runners, bundled with its two dependencies, [`@actions/core`](https://github.com/actions/toolkit) and
   the official [`watchfor`](https://www.npmjs.com/package/watchfor) SDK.
 
