@@ -230,7 +230,7 @@ await scenario(
 		assert.equal(s.state["maintenance-id"], id);
 		assert.match(
 			s.post.stdout,
-			/Maintenance window .* (removed|switched off|deleted)/,
+			/Maintenance window .* (removed|ended now|deleted)/,
 		);
 		const left = await wf.maintenanceWindows
 			.get(id)
@@ -243,7 +243,7 @@ await scenario(
 );
 
 await scenario(
-	"maintenance-start → active → maintenance-end keeps it on record",
+	"maintenance-start → active → maintenance-end ends it now, on record",
 	async () => {
 		const start = await runStep({
 			...common,
@@ -274,18 +274,10 @@ await scenario(
 		});
 		show("maintenance-end", end);
 		assert.equal(end.main.code, 0);
-		assert.match(
-			end.main.stdout,
-			/switched off; alerts resume within a minute/,
-		);
-		// A window switched off while running reads "active" until the next
-		// minute's sweep lifts its silences.
-		let state = "";
-		for (let i = 0; i < 10 && state !== "disabled"; i++) {
-			await sleep(10_000);
-			state = (await wf.maintenanceWindows.get(id)).state;
-		}
-		assert.equal(state, "disabled");
+		assert.match(end.main.stdout, /ended now; alerts resume at once/);
+		// Ended at once: the window reads "ended" and the monitor is out of
+		// maintenance without waiting for the minute's sweep.
+		assert.equal((await wf.maintenanceWindows.get(id)).state, "ended");
 		assert.equal((await wf.monitors.get(monitorId)).maintenance, false);
 		const again = await runStep({
 			...common,

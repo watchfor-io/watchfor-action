@@ -425,16 +425,18 @@ and a grace period longer than the build.
 
 ## Closing a window
 
-WatchFor's API has no "end now" call yet, so the two ways to close a window
-early behave differently:
+Both ways to close a window early bring alerts back at once:
 
-- **`close: end`** (default) switches the window off. Alerts resume within
-  a minute, and the window stays on the Maintenance page with the deploy's
-  name and run link. Its uptime exclusion still runs to the planned end,
-  so keep `duration` close to your longest deploy.
-- **`close: delete`** removes the window. Alerts resume at once, the
-  deploy no longer shows on the Maintenance page, and its time counts in
-  uptime like any other.
+- **`close: end`** (default) ends the window now. Its uptime exclusion
+  stops at the same moment instead of running to the planned end, and the
+  window stays on the Maintenance page with the deploy's name and run
+  link.
+- **`close: delete`** removes the window. The deploy no longer shows on
+  the Maintenance page, and its time counts in uptime like any other.
+
+A window that is no longer running when the job ends (it reached the end
+of `duration`, or someone ended or switched it off on the Maintenance
+page) is left as it is; the step logs it and the job goes on.
 
 A window that closes within its first minute is removed in both modes;
 nothing about it was recorded yet. Plans limit how many windows can be
@@ -475,7 +477,7 @@ deploy:
     - ./deploy.sh
   after_script:
     - source window.env
-    - 'curl -sf -X PATCH "https://watchfor.io/api/v1/maintenance-windows/$WINDOW" -H "Authorization: Bearer $WATCHFOR_API_KEY" -H "Content-Type: application/json" -d "{\"enabled\":false}"'
+    - 'curl -sf -X POST "https://watchfor.io/api/v1/maintenance-windows/$WINDOW/complete" -H "Authorization: Bearer $WATCHFOR_API_KEY"'
 ```
 
 The `date` line works with both GNU `date` (Linux) and BSD `date` (macOS

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { MaintenanceWindow, WatchFor } from "watchfor";
 import { describeApiError, isApiError } from "./client.js";
 import {
@@ -66,29 +67,83 @@ export async function openWindow(
 
 export type CloseOutcome =
 	| "ended"
+	| "switched-off"
 	| "deleted"
 	| "already-ended"
+	| "not-running"
 	| "not-found"
 	| "removed-before-start"
 	| "scheduled-later";
+
+export interface CloseResult {
+	outcome: CloseOutcome;
+	window: MaintenanceWindow | null;
+	/** The API's reason when it refused to end the window (not-running). */
+	detail?: string;
+}
 
 /** An upcoming window starting later than this is someone's planned
  *  maintenance, not this deploy's: closing leaves it alone. */
 const FUTURE_GRACE_MS = 2 * 60_000;
 
+/** The answer of POST /maintenance-windows/{id}/complete. */
+export type CompletedWindow = MaintenanceWindow & {
+	ended_at?: string;
+	planned_end_at?: string;
+};
+
+interface SdkRequest {
+	request(
+		method: string,
+		path: string,
+		opts?: { idempotencyKey?: string },
+	): Promise<unknown>;
+}
+
+/**
+ * Ends a running window now: alerts resume at once and the uptime
+ * exclusion stops at this moment instead of the planned end. The pinned
+ * SDK (watchfor 0.29.0) predates this endpoint, so the call goes through
+ * the SDK's own request path: the same key, base URL, timeout, error type
+ * and retries as every other call. The idempotency key makes the POST
+ * safe to retry after a 5xx or a lost connection, like the PATCH it
+ * replaces; a retry that reaches the API twice gets the first answer back
+ * instead of a refusal. Switch to the SDK method once it has one.
+ */
+export async function completeWindow(
+	client: WatchFor,
+	id: string,
+	idempotencyKey = `watchfor-action:maintenance-end:${randomUUID().replaceAll("-", "")}`,
+): Promise<CompletedWindow> {
+	const sdk = client as unknown as SdkRequest;
+	return (await sdk.request(
+		"POST",
+		`/maintenance-windows/${encodeURIComponent(id)}/complete`,
+		{ idempotencyKey },
+	)) as CompletedWindow;
+}
+
 /**
  * Close a window early. `end` keeps it on record: a running window is
- * switched off (alerts resume within a minute), so the maintenance list
- * and the activity log still show the deploy. A window that never started
- * has nothing to keep and is deleted, which also frees its plan slot.
- * `delete` removes it in every case and lifts its silences at once.
+ * ended now (alerts resume at once and its uptime exclusion stops here),
+ * so the maintenance list and the activity log still show the deploy. A
+ * window that never started has nothing to keep and is deleted, which
+ * also frees its plan slot. `delete` removes it in every case and lifts
+ * its silences at once.
+ *
+ * A window the API no longer counts as running (it ended on its own, or
+ * someone switched it off in the meantime) is not an error: there is
+ * nothing left to close. A 404 from the end-now call means the window was
+ * deleted meanwhile, or the base URL points at a WatchFor installation
+ * older than the endpoint; switching the window off tells the two apart
+ * and, on an older installation, still brings alerts back.
  */
 export async function closeWindow(
 	client: WatchFor,
 	id: string,
 	mode: CloseMode,
 	now: Date = new Date(),
-): Promise<{ outcome: CloseOutcome; window: MaintenanceWindow | null }> {
+): Promise<CloseResult> {
 	let win: MaintenanceWindow;
 	try {
 		win = await client.maintenanceWindows.get(id);
@@ -115,10 +170,29 @@ export async function closeWindow(
 				window: win,
 			};
 		}
+	} catch (error) {
+		if (isApiError(error, 404)) return { outcome: "not-found", window: win };
+		throw new Error(
+			describeApiError(error, `Closing maintenance window ${id}`),
+		);
+	}
+	try {
+		return { outcome: "ended", window: await completeWindow(client, id) };
+	} catch (error) {
+		if (isApiError(error, 409)) {
+			return { outcome: "not-running", window: win, detail: error.message };
+		}
+		if (!isApiError(error, 404)) {
+			throw new Error(
+				describeApiError(error, `Ending maintenance window ${id}`),
+			);
+		}
+	}
+	try {
 		const updated = await client.maintenanceWindows.update(id, {
 			enabled: false,
 		});
-		return { outcome: "ended", window: updated };
+		return { outcome: "switched-off", window: updated };
 	} catch (error) {
 		if (isApiError(error, 404)) return { outcome: "not-found", window: win };
 		throw new Error(
@@ -154,11 +228,16 @@ export function closeMessage(
 	outcome: CloseOutcome,
 	id: string,
 	name?: string,
+	detail?: string,
 ): string {
 	const label = name ? `"${name}" (${id})` : id;
 	switch (outcome) {
 		case "ended":
-			return `Maintenance window ${label} switched off; alerts resume within a minute.`;
+			return `Maintenance window ${label} ended now; alerts resume at once and its uptime exclusion stops here instead of at the planned end.`;
+		case "switched-off":
+			return `Maintenance window ${label} switched off; alerts resume within a minute. This WatchFor installation cannot end a window early, so its uptime exclusion runs to the planned end.`;
+		case "not-running":
+			return `Maintenance window ${label} is no longer running${detail ? ` (${detail.replace(/\.$/, "")})` : ""}; nothing to do.`;
 		case "deleted":
 			return `Maintenance window ${label} deleted; alerts resume now.`;
 		case "removed-before-start":

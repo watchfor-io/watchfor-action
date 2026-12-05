@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { createClient } from "../src/client.js";
 import {
 	buildWindowBody,
+	closeMessage,
 	closeWindow,
 	findLiveWindowByName,
 	openWindow,
@@ -143,7 +145,78 @@ describe("openWindow", () => {
 });
 
 describe("closeWindow", () => {
-	it("switches a running window off and keeps it on record", async () => {
+	const completed = windowRow({
+		state: "ended",
+		ended_at: "2026-12-04T20:07:00.000Z",
+		planned_end_at: "2026-12-04T20:30:10.000Z",
+	});
+
+	it("ends a running window now and keeps it on record", async () => {
+		const api = fakeApi({
+			[`GET /maintenance-windows/${ID}`]: { body: windowRow() },
+			[`POST /maintenance-windows/${ID}/complete`]: { body: completed },
+		});
+		const r = await closeWindow(api.client, ID, "end", now);
+		expect(r.outcome).toBe("ended");
+		expect(r.window).toMatchObject({
+			state: "ended",
+			ended_at: "2026-12-04T20:07:00.000Z",
+		});
+		expect(api.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+			`GET /maintenance-windows/${ID}`,
+			`POST /maintenance-windows/${ID}/complete`,
+		]);
+		const post = api.calls[1];
+		expect(post?.body).toBeUndefined();
+		expect(post?.headers.get("Idempotency-Key")).toMatch(
+			/^watchfor-action:maintenance-end:[0-9a-f]{32}$/,
+		);
+		expect(post?.headers.get("User-Agent")).toMatch(
+			/^watchfor-action\/1\.0\.0 watchfor-js\//,
+		);
+	});
+
+	it("retries a 5xx on the end-now call with the same idempotency key", async () => {
+		const api = fakeApi({
+			[`GET /maintenance-windows/${ID}`]: { body: windowRow() },
+			[`POST /maintenance-windows/${ID}/complete`]: [
+				apiError(503, "internal_error", "Try again"),
+				{ body: completed },
+			],
+		});
+		const client = createClient({
+			apiKey: "wf_live_test_secret_key",
+			baseUrl: "https://watchfor.test",
+			fetch: api.fetch,
+			maxRetries: 2,
+		});
+		const r = await closeWindow(client, ID, "end", now);
+		expect(r.outcome).toBe("ended");
+		const posts = api.calls.filter((c) => c.method === "POST");
+		expect(posts).toHaveLength(2);
+		expect(posts[0]?.headers.get("Idempotency-Key")).toBe(
+			posts[1]?.headers.get("Idempotency-Key"),
+		);
+	});
+
+	it("treats a window the API no longer counts as running as closed, not as a failure", async () => {
+		const api = fakeApi({
+			[`GET /maintenance-windows/${ID}`]: { body: windowRow() },
+			[`POST /maintenance-windows/${ID}/complete`]: apiError(
+				409,
+				"conflict",
+				"Maintenance window has already ended, so there is nothing to end.",
+			),
+		});
+		const r = await closeWindow(api.client, ID, "end", now);
+		expect(r.outcome).toBe("not-running");
+		expect(closeMessage(r.outcome, ID, r.window?.name, r.detail)).toBe(
+			`Maintenance window "Deploy acme/shop@0123456" (${ID}) is no longer running (Maintenance window has already ended, so there is nothing to end); nothing to do.`,
+		);
+		expect(api.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+	});
+
+	it("switches the window off on an installation without the end-now call", async () => {
 		const api = fakeApi({
 			[`GET /maintenance-windows/${ID}`]: { body: windowRow() },
 			[`PATCH /maintenance-windows/${ID}`]: {
@@ -151,9 +224,49 @@ describe("closeWindow", () => {
 			},
 		});
 		const r = await closeWindow(api.client, ID, "end", now);
-		expect(r.outcome).toBe("ended");
-		expect(api.calls.map((c) => c.method)).toEqual(["GET", "PATCH"]);
-		expect(api.calls[1]?.body).toEqual({ enabled: false });
+		expect(r.outcome).toBe("switched-off");
+		expect(api.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+			`GET /maintenance-windows/${ID}`,
+			`POST /maintenance-windows/${ID}/complete`,
+			`PATCH /maintenance-windows/${ID}`,
+		]);
+		expect(api.calls[2]?.body).toEqual({ enabled: false });
+		expect(closeMessage(r.outcome, ID)).toContain(
+			"uptime exclusion runs to the planned end",
+		);
+	});
+
+	it("reports a window deleted between reading and ending it as gone", async () => {
+		const api = fakeApi({
+			[`GET /maintenance-windows/${ID}`]: { body: windowRow() },
+			[`POST /maintenance-windows/${ID}/complete`]: apiError(
+				404,
+				"not_found",
+				"Maintenance window not found",
+			),
+			[`PATCH /maintenance-windows/${ID}`]: apiError(
+				404,
+				"not_found",
+				"Maintenance window not found",
+			),
+		});
+		expect((await closeWindow(api.client, ID, "end", now)).outcome).toBe(
+			"not-found",
+		);
+	});
+
+	it("fails with the API's reason when ending is refused for another cause", async () => {
+		const api = fakeApi({
+			[`GET /maintenance-windows/${ID}`]: { body: windowRow() },
+			[`POST /maintenance-windows/${ID}/complete`]: apiError(
+				403,
+				"forbidden",
+				"This API key is read-only",
+			),
+		});
+		await expect(closeWindow(api.client, ID, "end", now)).rejects.toThrow(
+			`Ending maintenance window ${ID}: This API key is read-only. This needs a key with read+write scope.`,
+		);
 	});
 
 	it("deletes when asked to", async () => {
