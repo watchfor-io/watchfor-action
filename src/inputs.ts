@@ -1,4 +1,11 @@
 import {
+	type PingTarget,
+	parsePingUrl,
+	parseRunId,
+	parseSignal,
+	type Signal,
+} from "./heartbeat.js";
+import {
 	InputError,
 	parseBoolean,
 	parseDurationMinutes,
@@ -12,6 +19,7 @@ export const COMMANDS = [
 	"check",
 	"monitor",
 	"monitor-delete",
+	"heartbeat",
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -45,6 +53,10 @@ export interface Inputs {
 	interval: number | undefined;
 	locations: string[];
 	config: Record<string, unknown> | undefined;
+	/** heartbeat only; null for every other command. */
+	ping: PingTarget | null;
+	signal: Signal;
+	runId: string;
 }
 
 /** Reads one input by its action.yml name; "" when unset. */
@@ -53,13 +65,6 @@ export type InputReader = (name: string) => string;
 export const DEFAULT_BASE_URL = "https://watchfor.io";
 
 export function parseInputs(read: InputReader): Inputs {
-	const apiKey = read("api-key").trim();
-	if (!apiKey) {
-		throw new InputError(
-			"api-key is empty. Create an API key in WatchFor (Settings → API keys, read+write scope), store it as a repository secret such as WATCHFOR_API_KEY and pass it as api-key from secrets.WATCHFOR_API_KEY. Secrets are not passed to workflows triggered from forks.",
-		);
-	}
-
 	const commandRaw = read("command").trim().toLowerCase();
 	if (!(COMMANDS as readonly string[]).includes(commandRaw)) {
 		throw new InputError(
@@ -67,6 +72,14 @@ export function parseInputs(read: InputReader): Inputs {
 		);
 	}
 	const command = commandRaw as Command;
+
+	// A heartbeat only pings its URL; it never calls the API.
+	const apiKey = read("api-key").trim();
+	if (!apiKey && command !== "heartbeat") {
+		throw new InputError(
+			"api-key is empty. Create an API key in WatchFor (Settings → API keys, read+write scope), store it as a repository secret such as WATCHFOR_API_KEY and pass it as api-key from secrets.WATCHFOR_API_KEY. Secrets are not passed to workflows triggered from forks.",
+		);
+	}
 
 	const baseUrl = (read("base-url").trim() || DEFAULT_BASE_URL).replace(
 		/\/+$/,
@@ -149,7 +162,15 @@ export function parseInputs(read: InputReader): Inputs {
 		config: read("config").trim()
 			? parseJsonObject(read("config"), "config")
 			: undefined,
+		ping: null,
+		signal: { kind: "success" },
+		runId: "",
 	};
+	if (command === "heartbeat") {
+		inputs.ping = parsePingUrl(read("ping-url"), baseUrl === DEFAULT_BASE_URL);
+		inputs.signal = parseSignal(read("status"));
+		inputs.runId = parseRunId(read("run-id"));
+	}
 	validateForCommand(inputs);
 	return inputs;
 }

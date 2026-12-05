@@ -1,7 +1,9 @@
 name: e2e
 # Runs the action from this commit against a real WatchFor test organization.
 # Needs the repository secret WATCHFOR_TEST_API_KEY (read+write key of a
-# test organization); creates and deletes a monitor tagged gha-e2e.
+# test organization); creates and deletes monitors tagged gha-e2e. Runs on
+# Linux and macOS runners, one after the other (plans cap how many
+# maintenance windows can be open at once).
 on:
   workflow_dispatch:
 permissions:
@@ -10,9 +12,15 @@ concurrency:
   group: e2e
 jobs:
   e2e:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     env:
-      NAME: gha-e2e ${{ github.run_id }}
+      NAME: gha-e2e ${{ github.run_id }} ${{ matrix.os }}
+      HB_NAME: gha-e2e hb ${{ github.run_id }} ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -42,10 +50,41 @@ jobs:
           diagnostics: http-headers, ssl-check
           timeout: 180
 
+      - id: hb
+        uses: ./
+        with:
+          api-key: ${{ secrets.WATCHFOR_TEST_API_KEY }}
+          command: monitor
+          type: heartbeat
+          name: ${{ env.HB_NAME }}
+          tags: gha-e2e
+          config: '{"scheduleMode": "period", "periodSeconds": 3600, "graceSeconds": 600, "notificationGroupIds": []}'
+
+      # No api-key: the ping URL is all a heartbeat needs.
+      - uses: ./
+        with:
+          command: heartbeat
+          ping-url: ${{ steps.hb.outputs.ping-url }}
+          status: start
+
+      - uses: ./
+        with:
+          command: heartbeat
+          ping-url: ${{ steps.hb.outputs.ping-url }}
+          status: ${{ job.status }}
+
       - if: always()
         uses: ./
         with:
           api-key: ${{ secrets.WATCHFOR_TEST_API_KEY }}
           command: monitor-delete
           name: ${{ env.NAME }}
+          tags: gha-e2e
+
+      - if: always()
+        uses: ./
+        with:
+          api-key: ${{ secrets.WATCHFOR_TEST_API_KEY }}
+          command: monitor-delete
+          name: ${{ env.HB_NAME }}
           tags: gha-e2e
