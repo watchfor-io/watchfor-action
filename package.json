@@ -27,7 +27,7 @@
 	},
 	"dependencies": {
 		"@actions/core": "3.0.1",
-		"watchfor": "0.29.0"
+		"watchfor": "0.33.0"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.10",
