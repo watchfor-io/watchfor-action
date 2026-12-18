@@ -27,11 +27,11 @@
 	},
 	"dependencies": {
 		"@actions/core": "3.0.1",
-		"watchfor": "0.29.0"
+		"watchfor": "0.34.0"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.10",
-		"@types/node": "24.19.4",
+		"@biomejs/biome": "2.6.11",
+		"@types/node": "24.19.5",
 		"esbuild": "0.28.2",
 		"typescript": "7.0.2",
 		"vitest": "5.1.2"
