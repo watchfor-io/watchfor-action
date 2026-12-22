@@ -19707,7 +19707,7 @@ function saveState(name, value) {
 }
 
 // node_modules/watchfor/dist/version.js
-var SDK_VERSION = "0.29.0";
+var SDK_VERSION = "0.35.0";
 
 // node_modules/watchfor/dist/client.js
 var ORGANIZATION_HEADER = "X-WatchFor-Organization";
@@ -19744,6 +19744,9 @@ var NO_RESPONSE_CODES = /* @__PURE__ */ new Set([
   "network_error",
   "timeout"
 ]);
+function nothingWasDone(error2) {
+  return error2.status === 503 && error2.code === "service_unavailable";
+}
 function serializeBody(body) {
   try {
     const text = JSON.stringify(body);
@@ -19789,6 +19792,17 @@ async function* paginate(cursor, fetchPage) {
 function notApiMessage(status, url) {
   return `HTTP ${status} from ${url} \u2014 the response is not WatchFor API JSON. Is the base URL right? Use the origin, e.g. https://watchfor.io (WATCHFOR_BASE_URL).`;
 }
+function redirectMessage(status, url, location) {
+  let target = "";
+  if (location) {
+    try {
+      target = ` to ${new URL(location, url).toString()}`;
+    } catch {
+      target = ` to ${location}`;
+    }
+  }
+  return `HTTP ${status} redirect from ${url.toString()}${target} \u2014 not followed, so the API key is only ever sent to the base URL. Set baseUrl to the address the API answers on, e.g. https://watchfor.io (WATCHFOR_BASE_URL).`;
+}
 var WatchForError = class extends Error {
   status;
   code;
@@ -19806,6 +19820,9 @@ function path(strings, ...ids) {
 }
 function invalidIdIn(requestPath) {
   return requestPath.split("/").slice(1).find((s) => s === "" || /^(?:\.|%2e){1,2}$/i.test(s));
+}
+function commaList(value) {
+  return Array.isArray(value) ? value.join(",") : value;
 }
 var WatchFor = class _WatchFor {
   /** The organization id this client sends, or undefined (the
@@ -19906,7 +19923,7 @@ var WatchFor = class _WatchFor {
       return null;
     if (!(error2 instanceof WatchForError))
       return null;
-    const retryable2 = error2.status === 429 || replayable && (error2.status >= 500 || error2.status === 0 && NO_RESPONSE_CODES.has(error2.code));
+    const retryable2 = error2.status === 429 || nothingWasDone(error2) || replayable && (error2.status >= 500 || error2.status === 0 && NO_RESPONSE_CODES.has(error2.code));
     if (!retryable2)
       return null;
     return retryDelayMs(attempt, error2.retryAfterSeconds, this.maxRetryDelayMs);
@@ -19923,6 +19940,8 @@ var WatchFor = class _WatchFor {
         method,
         headers,
         body,
+        // Never follow a 3xx (see redirectMessage).
+        redirect: "manual",
         signal: this.timeoutMs > 0 ? AbortSignal.timeout(this.timeoutMs) : void 0
       });
       if (res.status === 204)
@@ -19930,6 +19949,12 @@ var WatchFor = class _WatchFor {
       raw = await res.text();
     } catch (error2) {
       throw this.noResponse(error2, url);
+    }
+    if (res.type === "opaqueredirect") {
+      throw new WatchForError(0, "redirect", `The API at ${url.toString()} answered with a redirect, which the browser hides \u2014 not followed, so the API key is only ever sent to the base URL. Set baseUrl to the address the API answers on, e.g. https://watchfor.io (WATCHFOR_BASE_URL).`);
+    }
+    if (res.status >= 300 && res.status < 400) {
+      throw new WatchForError(res.status, "redirect", redirectMessage(res.status, url, res.headers.get("Location")));
     }
     if (text && res.ok)
       return raw;
@@ -20033,13 +20058,19 @@ var WatchFor = class _WatchFor {
   /** Probe locations for monitor creation. Each lists `capabilities`
    *  (`ipv6`, `port25`, `chromium`, `playwright`) as its probers report
    *  them; a monitor whose `required_capabilities` it lacks can't use it
-   *  (400 on save). */
+   *  (400 on save). `whole_regions_only: true` (Free): send every id of a
+   *  region, e.g. `data.filter((l) => l.region === "Europe" && !l.browser)`
+   *  for a monitor that isn't a browser check. */
   locations() {
     return this.request("GET", "/locations");
   }
-  /** Every monitor type with its exact alert metrics + config fields. */
-  monitorTypes() {
-    return this.request("GET", "/meta/monitor-types");
+  /** Every monitor type with its exact alert metrics + config fields.
+   *  `type` narrows to one; `include: "schema"` adds to every config
+   *  field the JSON Schema of its value as the server validates it
+   *  (type, enum, bounds, item shape) and lists the server-owned keys as
+   *  `read_only` — for code generators. */
+  monitorTypes(q) {
+    return this.request("GET", "/meta/monitor-types", { query: { ...q } });
   }
   // ── Organizations ─────────────────────────────────────────────
   organizations = {
@@ -20053,7 +20084,12 @@ var WatchFor = class _WatchFor {
   };
   // ── Monitors ──────────────────────────────────────────────────
   monitors = {
-    list: (q) => this.request("GET", "/monitors", { query: { ...q } }),
+    /** `ids` + `include` are the bulk read:
+     *  `list({ ids, include: ["config", "alert_rules"], limit: 100 })`
+     *  returns up to 100 monitors with their settings and alert rules. */
+    list: (q) => this.request("GET", "/monitors", {
+      query: { ...q, ids: commaList(q?.ids), include: commaList(q?.include) }
+    }),
     /** Every monitor matching the filters, page by page as you consume
      *  them: `for await (const m of wf.monitors.iterate({ tag: "prod" }))`.
      *  `limit` is the page size; `cursor` starts mid-list. */
@@ -20099,13 +20135,16 @@ var WatchFor = class _WatchFor {
     /** Page integrity monitors: the accepted baseline of every watched
      *  page (whether it has one, when and how it was captured). */
     getBaseline: (id) => this.request("GET", path`/monitors/${id}/baseline`),
-    /** Page integrity monitors: accept what the newest check saw as the
-     *  new baseline — all pages, or only `pages`. Open integrity incidents
-     *  resolve at once when nothing else differs (`incidents_resolved`).
-     *  In a deploy pipeline pass `fresh: true`: the pages are checked
-     *  first and that check is accepted (`status: "pending"` = still
-     *  running, finishing on its own — see `getBaseline().fresh_accept`);
-     *  unfetched pages come back in `skipped`. */
+    /** Page integrity and SEO monitors: accept what the newest check saw
+     *  as the new baseline — all pages, or only `pages`. Open change
+     *  incidents resolve at once when nothing else differs
+     *  (`incidents_resolved`). In a deploy pipeline pass `fresh: true`:
+     *  the pages are checked first and that check is accepted
+     *  (`status: "pending"` = still running, finishing on its own — see
+     *  `getBaseline().fresh_accept`); unfetched pages come back in
+     *  `skipped`. SEO only: `elements` accepts only changes of those
+     *  tracked elements and returns the rest in `held` (still alerting);
+     *  `dry_run` answers without writing. */
     acceptBaseline: (id, body, idempotencyKey2) => this.request("POST", path`/monitors/${id}/baseline`, {
       body: body ?? {},
       idempotencyKey: idempotencyKey2
@@ -20201,9 +20240,25 @@ var WatchFor = class _WatchFor {
     /** Every incident matching the filters, newest first, page by page. */
     iterate: (q = {}) => paginate(q.cursor, (cursor) => this.incidents.list({ ...q, cursor })),
     get: (id) => this.request("GET", path`/incidents/${id}`),
-    /** Every action returns the full, updated Incident. */
-    acknowledge: (id) => this.request("POST", path`/incidents/${id}/acknowledge`),
-    resolve: (id) => this.request("POST", path`/incidents/${id}/resolve`),
+    /** Returns the full, updated incident (200). When the alerting
+     *  pipeline is behind, the acknowledgement is queued instead: 202
+     *  with the incident as it is now and `command.status: "queued"` —
+     *  it takes effect in order, normally within seconds (poll `get()`).
+     *  Already acknowledged → the current incident; resolved → 409. A
+     *  503 `service_unavailable` means nothing was done: retried like a
+     *  429 when `maxRetries` is set. The same idempotency key replays
+     *  the first answer. */
+    acknowledge: (id, idempotencyKey2) => this.request("POST", path`/incidents/${id}/acknowledge`, {
+      idempotencyKey: idempotencyKey2
+    }),
+    /** Closes the incident (202, usually already `resolved`; already
+     *  resolved → 200). When the alerting pipeline is behind,
+     *  `command.status` is `queued` and the resolve takes effect in order
+     *  within seconds (poll `get()`). 503 and the idempotency key as for
+     *  `acknowledge()`. */
+    resolve: (id, idempotencyKey2) => this.request("POST", path`/incidents/${id}/resolve`, {
+      idempotencyKey: idempotencyKey2
+    }),
     /** Mark a RESOLVED incident as a false positive: kept on record, left
      *  out of uptime, SLA, reports and the public status page. 409 while
      *  the incident is still open. */
@@ -20298,14 +20353,119 @@ var WatchFor = class _WatchFor {
     /** One service with the component names its status page lists. */
     get: (slug) => this.request("GET", path`/third-party-services/${slug}`)
   };
+  /**
+   * On-call — who gets paged. `get()` lists every schedule with the
+   * person on call now. `schedules`, `overrides` and `escalationPolicies`
+   * create and change them; their ids are integers, people are member
+   * ids (`members.list()`). A policy starts when an incident alerts a
+   * contact group that names it: `contactGroups.update(id, {
+   * escalationPolicyId })`.
+   */
   onCall = {
-    get: () => this.request("GET", "/on-call")
+    get: () => this.request("GET", "/on-call"),
+    schedules: {
+      /** Create a schedule: a time zone and one to five layers. The
+       *  order of `layers` is their position (a later layer wins where
+       *  two cover the same time); `participants` rotate in the order
+       *  given. 403 at the plan's schedule limit. */
+      create: (body, idempotencyKey2) => this.request("POST", "/on-call/schedules", { body, idempotencyKey: idempotencyKey2 }),
+      get: (id) => this.request("GET", path`/on-call/schedules/${id}`),
+      /** Partial update. `layers`, when sent, replaces every layer. A
+       *  schedule as `get` returns it can be sent back as it is. The
+       *  answer is the definition, without `current_on_call` and
+       *  `upcoming_shifts`. Switching off (`enabled: false`) a
+       *  schedule an escalation policy still pages is a 409;
+       *  `{ force: true }` switches it off anyway (those steps then
+       *  page nobody). */
+      update: (id, body, opts) => this.request("PATCH", path`/on-call/schedules/${id}`, {
+        body,
+        query: { force: opts?.force ? true : void 0 }
+      }),
+      /** 409 while an escalation policy still pages the schedule;
+       *  `{ force: true }` deletes it anyway (those steps then page
+       *  nobody). */
+      delete: (id, opts) => this.request("DELETE", path`/on-call/schedules/${id}`, {
+        query: { force: opts?.force ? true : void 0 }
+      })
+    },
+    overrides: {
+      /** Put one member on call from `from` until `until`, whatever
+       *  the rotation says. 409 when the period overlaps another
+       *  override of the schedule. */
+      create: (scheduleId, body, idempotencyKey2) => this.request("POST", path`/on-call/schedules/${scheduleId}/overrides`, {
+        body,
+        idempotencyKey: idempotencyKey2
+      }),
+      delete: (scheduleId, overrideId) => this.request("DELETE", path`/on-call/schedules/${scheduleId}/overrides/${overrideId}`)
+    },
+    escalationPolicies: {
+      list: () => this.request("GET", "/on-call/escalation-policies"),
+      get: (id) => this.request("GET", path`/on-call/escalation-policies/${id}`),
+      /** Create a policy: steps that wait `waitMinutes` and then page
+       *  a schedule, a member or a channel. The order of `steps` is
+       *  the order they run in. */
+      create: (body, idempotencyKey2) => this.request("POST", "/on-call/escalation-policies", {
+        body,
+        idempotencyKey: idempotencyKey2
+      }),
+      /** Partial update. `steps`, when sent, replaces every step. */
+      update: (id, body) => this.request("PATCH", path`/on-call/escalation-policies/${id}`, {
+        body
+      }),
+      /** 409 while a contact group still uses the policy;
+       *  `{ force: true }` deletes it anyway (the groups are
+       *  detached). */
+      delete: (id, opts) => this.request("DELETE", path`/on-call/escalation-policies/${id}`, {
+        query: { force: opts?.force ? true : void 0 }
+      })
+    }
   };
+  /** The organization's members — the ids on-call takes. `email` finds
+   *  one person by address (exact, any letter case); nobody is an empty
+   *  list. */
+  members = {
+    list: (q) => this.request("GET", "/members", { query: { ...q } })
+  };
+  /**
+   * Notification channels — where alerts are delivered (Slack, email,
+   * PagerDuty, a webhook…). A channel's `contactGroupIds` is the alert
+   * route: a monitor alerts its contact groups, and every enabled channel
+   * of those groups is notified. Channel ids are integers. Secrets are
+   * write-only: every answer masks them as "__redacted__".
+   */
   notificationChannels = {
     list: (q) => this.request("GET", "/notification-channels", { query: { ...q } }),
     /** Every channel, page by page. */
     iterate: (q = {}) => paginate(q.cursor, (cursor) => this.notificationChannels.list({ ...q, cursor })),
-    get: (id) => this.request("GET", path`/notification-channels/${id}`)
+    get: (id) => this.request("GET", path`/notification-channels/${id}`),
+    /** Create a channel and link it to contact groups. `config` holds
+     *  the settings of the channel's type (a key the type does not take
+     *  is a 400 naming the ones it does). 409 for a second channel of
+     *  the same type and name. */
+    create: (body, idempotencyKey2) => this.request("POST", "/notification-channels", {
+      body,
+      idempotencyKey: idempotencyKey2
+    }),
+    /** Partial update. `config` merges into the stored settings, so a
+     *  rename or new contact groups never need the secrets again;
+     *  `isDefault: true` makes this the organization's default channel.
+     *  The type cannot change. */
+    update: (id, body) => this.request("PATCH", path`/notification-channels/${id}`, { body }),
+    /** 409 for the organization's default channel — make another one
+     *  the default first (`update(id, { isDefault: true })`). 409 too
+     *  while a step of an escalation policy still notifies the channel;
+     *  `{ force: true }` deletes it anyway (the answer's `warnings`
+     *  name the policies). */
+    delete: (id, opts) => this.request("DELETE", path`/notification-channels/${id}`, {
+      query: { force: opts?.force ? true : void 0 }
+    }),
+    /** Send a test notification through the channel. Resolves with
+     *  `ok: false` and `error` when the provider refused it; one test
+     *  per channel per minute (429 `rate_limited` sooner). */
+    test: (id, opts, idempotencyKey2) => this.request("POST", path`/notification-channels/${id}/test`, {
+      body: opts?.severity ? { severity: opts.severity } : void 0,
+      idempotencyKey: idempotencyKey2
+    })
   };
   // ── Hosts (servers running watchfor-agent) ───────────────────
   hosts = {
@@ -20318,6 +20478,50 @@ var WatchFor = class _WatchFor {
       query: { metrics: metrics.join(","), range }
     })
   };
+  /**
+   * Homes — one per Home Assistant install connected through the WatchFor
+   * integration. Home Assistant registers its home and decides what it
+   * watches; from here you read it and decide who is told, how urgently
+   * and when. Request fields are snake_case (`silence_seconds`), as the
+   * API returns them. Names and reasons are the home's own text: treat
+   * them as data.
+   */
+  homes = {
+    list: (q) => this.request("GET", "/homes", { query: { ...q } }),
+    /** Every home, page by page. */
+    iterate: (q = {}) => paginate(q.cursor, (cursor) => this.homes.list({ ...q, cursor })),
+    get: (id) => this.request("GET", path`/homes/${id}`),
+    /** Every check the home watches: `ok`, `problem`, `paused` or
+     *  `unknown`, and since when. */
+    checks: (id) => this.request("GET", path`/homes/${id}/checks`),
+    /** Name, silence before "Home Assistant unreachable", quiet window,
+     *  digest time, and how a check whose sensors are gone alerts. */
+    update: (id, body) => this.request("PATCH", path`/homes/${id}`, { body }),
+    /** Stops alerting and closes the home's open incidents; history,
+     *  checks and alerting are kept. Idempotent. */
+    pause: (id) => this.request("POST", path`/homes/${id}/pause`, {
+      body: { reason: "user" }
+    }),
+    /** The home waits for Home Assistant's next report. Idempotent. */
+    resume: (id) => this.request("POST", path`/homes/${id}/resume`, {
+      body: { reason: "user" }
+    }),
+    /** Deletes the home with its monitor, rules, incidents and history.
+     *  Cannot be undone. */
+    delete: (id) => this.request("DELETE", path`/homes/${id}`),
+    alerting: (id) => this.request("GET", path`/homes/${id}/alerting`),
+    /** Changes the rows and per-check overrides you name;
+     *  `{ key, clear: true }` puts a check back on its row. */
+    updateAlerting: (id, body) => this.request("PATCH", path`/homes/${id}/alerting`, { body }),
+    /** Sends a clearly marked test through one row's real channels. */
+    testAlert: (id, row) => this.request("POST", path`/homes/${id}/test-alert`, { body: { row } }),
+    /** Who a Safety problem reaches, and whether nobody would be told. */
+    alertRoute: (id) => this.request("GET", path`/homes/${id}/alert-route`),
+    /** One-click alerts for this home. `email` needs an OAuth token (an
+     *  API key has no account email); `telegram` returns a link valid 15
+     *  minutes; `app` returns where to install the app. */
+    startAlertRoute: (id, kind) => this.request("POST", path`/homes/${id}/alert-route`, { body: { kind } })
+  };
   // ── Maintenance windows ───────────────────────────────────────
   maintenanceWindows = {
     /** `state` keeps only live windows (active now / upcoming). */
@@ -20327,7 +20531,13 @@ var WatchFor = class _WatchFor {
     get: (id) => this.request("GET", path`/maintenance-windows/${id}`),
     create: (body, idempotencyKey2) => this.request("POST", "/maintenance-windows", { body, idempotencyKey: idempotencyKey2 }),
     update: (id, body) => this.request("PATCH", path`/maintenance-windows/${id}`, { body }),
-    delete: (id) => this.request("DELETE", path`/maintenance-windows/${id}`)
+    delete: (id) => this.request("DELETE", path`/maintenance-windows/${id}`),
+    /** End a running window now (the work finished early): alerts
+     *  resume and the uptime exclusion stops at this moment. A window
+     *  that is not running is a 409 `conflict` (WatchForError). */
+    complete: (id, idempotencyKey2) => this.request("POST", path`/maintenance-windows/${id}/complete`, {
+      idempotencyKey: idempotencyKey2
+    })
   };
   // ── Contacts & groups ─────────────────────────────────────────
   contacts = {
@@ -20340,11 +20550,14 @@ var WatchFor = class _WatchFor {
     delete: (id) => this.request("DELETE", path`/contacts/${id}`)
   };
   contactGroups = {
+    /** `include: "members"` returns every group with its member list. */
     list: (q) => this.request("GET", "/contact-groups", { query: { ...q } }),
     /** Every contact group, page by page. */
     iterate: (q = {}) => paginate(q.cursor, (cursor) => this.contactGroups.list({ ...q, cursor })),
     get: (id) => this.request("GET", path`/contact-groups/${id}`),
     create: (body, idempotencyKey2) => this.request("POST", "/contact-groups", { body, idempotencyKey: idempotencyKey2 }),
+    /** `isDefault: true` makes this the organization's default group
+     *  (the one new monitors alert). */
     update: (id, body) => this.request("PATCH", path`/contact-groups/${id}`, { body }),
     /** 409 for the default group, and 409 while alert rules, monitors or
      *  notification channels still route through it — `force` deletes
@@ -20372,9 +20585,10 @@ var WatchFor = class _WatchFor {
     /** Every check, the question it answers, its options and this org's
      *  remaining allowance. Read scope. */
     list: () => this.request("GET", "/diagnostics"),
-    /** Run one check. `location_id` is honoured on plans whose
-     *  `location_select` is true; otherwise the nearest probe is used
-     *  and the response says which. Write scope. */
+    /** Run one check. `options` are typed per check (`DiagnosticOptions`).
+     *  `location_id` is honoured on plans whose `location_select` is
+     *  true; otherwise the nearest probe is used and the response says
+     *  which. Write scope. */
     run: (slug, body, idempotencyKey2) => this.request("POST", path`/diagnostics/${slug}`, {
       body,
       idempotencyKey: idempotencyKey2
